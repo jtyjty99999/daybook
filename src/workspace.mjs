@@ -1,0 +1,351 @@
+import { randomUUID } from 'node:crypto'
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, copyFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { dayKey, clock, matches, seed } from './data.mjs'
+import { collect, download, extract, web, parsers } from './fetch.mjs'
+import { ask, summarize } from './agent.mjs'
+
+function ensure(ok, msg) {
+  if (!ok) throw Error(msg)
+}
+const str = (x) => typeof x === 'string'
+const validId = (id) => str(id) && /^[a-zA-Z0-9_-]{1,80}$/.test(id)
+const tables = ['tasks', 'topics', 'lists', 'drafts']
+export function validate(state) {
+  ensure(state.version === 1, '不支持的备份格式')
+  for (const key of [...tables, 'digests', 'archive', 'runs']) {
+    const rows = state[key]
+    ensure(
+      Array.isArray(rows) &&
+        new Set(rows.map((r) => r.id)).size === rows.length &&
+        rows.every((r) => validId(r.id)),
+      '无效的数据表 ' + key
+    )
+    for (const r of rows) {
+      if (key !== 'archive') ensure(str(r.name) && r.name.trim(), '请填写名称')
+      if (['tasks', 'lists'].includes(key))
+        ensure(
+          /^([01]\d|2[0-3]):[0-5]\d$/.test(r.time) && typeof r.enabled === 'boolean',
+          '请选择每日触发时间'
+        )
+      if (key === 'tasks') {
+        web(r.url)
+        ensure(
+          ['auto', 'page', 'feed', 'links', 'twitter', ...parsers].includes(r.kind),
+          '解析器不可用，请先迁移 parsers 目录'
+        )
+        ensure(
+          str(r.selector) &&
+            str(r.prompt) &&
+            str(r.topic) &&
+            Number.isInteger(r.limit) &&
+            r.limit > 0 &&
+            r.limit <= 10,
+          '每次抓取 1 到 10 篇'
+        )
+        if (r.kind === 'links') ensure(r.selector.trim(), '请填写列表链接选择器')
+      }
+      if (key === 'lists')
+        ensure(
+          [r.taskIds, r.topics].every((a) => Array.isArray(a) && a.every(validId)),
+          '清单配置错误'
+        )
+      if (key === 'topics') ensure(/^#[0-9a-f]{6}$/i.test(r.color), '无效的专题颜色')
+      if (key === 'drafts') ensure(str(r.body) && str(r.date), '稿件数据错误')
+      if (key === 'runs')
+        ensure(
+          ['lists', 'tasks'].includes(r.table) &&
+            validId(r.target) &&
+            Array.isArray(r.logs) &&
+            str(r.date) &&
+            str(r.time) &&
+            str(r.status) &&
+            r.logs.every((l) => str(l.name) && str(l.message)),
+          '运行记录错误'
+        )
+      if (key === 'digests' || key === 'archive') {
+        ensure(
+          str(r.date) &&
+            (key === 'archive' ? str(r.body) : Array.isArray(r.articles) && str(r.lead) && str(r.time)),
+          '资料格式错误'
+        )
+        for (const a of key === 'archive' ? [r] : r.articles) {
+          ensure(
+            validId(a.id) && str(a.url) && str(a.title) && str(a.summary) && str(a.task) && str(a.topic),
+            '文章格式错误'
+          )
+          web(a.url)
+        }
+      }
+    }
+  }
+  return state
+}
+
+export function workspace(dir, services = {}) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = join(dir, 'daybook.json')
+  const agent = services.agent || ask
+  let db = existsSync(file) ? validate(JSON.parse(readFileSync(file, 'utf8'))) : seed()
+  const busy = new Set()
+  const cache = new Map()
+  function remember(id, body) {
+    cache.set(id, body)
+    if (cache.size > 100) cache.delete(cache.keys().next().value)
+  }
+  function save(next = db) {
+    writeFileSync(file + '.tmp', JSON.stringify(next), { mode: 0o600 })
+    renameSync(file + '.tmp', file)
+    db = next
+  }
+  for (const run of db.runs) if (run.status === 'running') run.status = 'interrupted'
+  save()
+  const find = (table, id) => {
+    const r = db[table].find((x) => x.id === id)
+    ensure(r, '记录不存在')
+    return r
+  }
+  function edit(table, row, remove = false, members) {
+    ensure(tables.includes(table), '不支持的操作')
+    const next = {
+      ...db,
+      tasks: structuredClone(db.tasks),
+      lists: structuredClone(db.lists),
+      topics: [...db.topics],
+      drafts: [...db.drafts],
+    }
+    const i = next[table].findIndex((r) => r.id === row.id)
+    if (row.id) ensure(i >= 0, '记录已删除')
+    if (remove) {
+      ensure(i >= 0, '记录不存在')
+      ensure(!busy.size || table === 'drafts', '运行期间请暂缓删除配置')
+      next[table].splice(i, 1)
+      if (table === 'topics') {
+        for (const t of next.tasks) if (t.topic === row.id) t.topic = ''
+        for (const l of next.lists) l.topics = l.topics.filter((id) => id !== row.id)
+      }
+      if (table === 'tasks')
+        for (const l of next.lists) l.taskIds = l.taskIds.filter((id) => id !== row.id)
+      for (const l of next.lists) if (!l.taskIds.length && !l.topics.length) l.enabled = false
+    } else {
+      if (table === 'lists') ensure(row.taskIds.length + row.topics.length, '请至少选择一个专题或任务')
+      if (table === 'topics')
+        ensure(!db.topics.some((t) => t.id !== row.id && t.name === row.name), '专题已存在')
+      if (table === 'drafts') Object.assign(row, { date: dayKey(), updated: Date.now() })
+      if (i < 0) {
+        row.id = randomUUID()
+        next[table].unshift(row)
+      } else next[table][i] = row
+      if (table === 'topics' && Array.isArray(members)) {
+        for (const task of next.tasks) {
+          if (members.includes(task.id)) task.topic = row.id
+          else if (task.topic === row.id) task.topic = ''
+        }
+      }
+    }
+    save(validate(next))
+    return row.id
+  }
+  function start(table, id, now = new Date()) {
+    ensure(['tasks', 'lists'].includes(table), '运行类型错误')
+    const target = find(table, id)
+    ensure(!busy.has(id), '正在运行中')
+    const tasks = table === 'tasks' ? [target] : db.tasks.filter((t) => matches(target, t))
+    ensure(tasks.length, '清单尚未包含任何任务')
+    const run = {
+      id: randomUUID(),
+      name: target.name,
+      target: id,
+      table,
+      date: dayKey(now),
+      time: clock(now),
+      status: 'running',
+      total: tasks.length,
+      logs: [],
+    }
+    db.runs.unshift(run)
+    busy.add(id)
+    save()
+    const promise = execute(run, tasks)
+      .catch((err) => {
+        run.status = 'failed'
+        run.logs.push({ name: run.name, message: err.message, error: true })
+      })
+      .finally(() => {
+        busy.delete(id)
+        save()
+      })
+    return { run, promise }
+  }
+  async function execute(run, tasks) {
+    const articles = []
+    for (const t of tasks) {
+      run.current = t.name
+      save()
+      try {
+        const batch = await (services.collect || collect)(t)
+        let warning = ''
+        try {
+          await summarize(batch, t.prompt, agent)
+        } catch (e) {
+          warning = e.message + '，已保留原文摘录'
+          for (const a of batch) a.summary = a.body.slice(0, 150) + '…'
+        }
+        for (const a of batch) {
+          remember(a.id, a.body)
+          const { body, ...meta } = a
+          if (a.partial) meta.excerpt = body
+          meta.topicName = db.topics.find((t) => t.id === a.topic)?.name || ''
+          articles.push(meta)
+        }
+        run.logs.push({
+          name: t.name,
+          message: batch.length + ' 篇' + (warning ? ' · ' + warning : ''),
+          error: !!warning,
+        })
+      } catch (e) {
+        run.logs.push({ name: t.name, message: e.message, error: true })
+      }
+    }
+    run.current = '今日要点'
+    save()
+    let lead = ''
+    if (articles.length) {
+      try {
+        lead = await agent(
+          '把这些摘要综合为一段约 130 字的中文今日要点。只输出段落，不加标题、不加 Markdown。原始资料：\n' +
+            articles
+              .map((a) => a.title + ' ' + a.summary)
+              .join('\n')
+              .slice(0, 45000)
+        )
+      } catch (e) {
+        lead = articles
+          .slice(0, 3)
+          .map((a) => a.summary.slice(0, 75))
+          .join(' ')
+        run.logs.push({ name: '今日要点', message: e.message + '，改用摘要摘录', error: true })
+      }
+    }
+    run.status = !articles.length ? 'failed' : run.logs.some((l) => l.error) ? 'partial' : 'done'
+    if (articles.length || run.table === 'lists') {
+      run.digest = randomUUID()
+      db.digests.unshift({
+        id: run.digest,
+        name: run.name,
+        date: run.date,
+        time: run.time,
+        listId: run.target,
+        articles,
+        lead: lead || '本次没有抓到可阅读的文章，请查看运行记录。',
+        runId: run.id,
+      })
+    }
+  }
+  function tick(now = new Date()) {
+    for (const table of ['lists', 'tasks'])
+      for (const item of db[table]) {
+        if (!item.enabled || item.time > clock(now) || busy.has(item.id)) continue
+        if (table === 'lists' && !db.tasks.some((t) => matches(item, t))) continue
+        if (
+          !db.runs.some(
+            (r) =>
+              r.target === item.id &&
+              r.date === dayKey(now) &&
+              r.time >= item.time &&
+              r.status !== 'interrupted'
+          )
+        )
+          start(table, item.id, now)
+      }
+  }
+  function article(id) {
+    for (const d of db.digests) {
+      const a = d.articles.find((a) => a.id === id)
+      if (a) return a
+    }
+    return find('archive', id)
+  }
+  async function content(a) {
+    const saved = db.archive.find((b) => b.url === a.url)
+    if (saved) return saved.body
+    if (cache.has(a.id) && !a.partial) return cache.get(a.id)
+    if (a.partial && a.excerpt && db.tasks.find((t) => t.id === a.taskId)?.kind === 'twitter')
+      return a.excerpt
+    try {
+      const t = db.tasks.find((t) => t.id === a.taskId)
+      const { body } = extract(
+        await (services.download || download)(a.url),
+        t?.kind === 'page' ? t.selector : ''
+      )
+      remember(a.id, body)
+      return body
+    } catch (e) {
+      if (a.excerpt) return a.excerpt
+      throw e
+    }
+  }
+  async function action({ op, table, row, id, prompt, text, backup, members }) {
+    if (op === 'edit' || op === 'delete') return edit(table, row, op === 'delete', members)
+    if (op === 'run') return start(table, id).run.id
+    if (op === 'import') {
+      ensure(!busy.size, '请等待当前任务完成')
+      validate(backup)
+      copyFileSync(file, file + '.' + Date.now() + '.bak')
+      for (const run of backup.runs) if (run.status === 'running') run.status = 'interrupted'
+      cache.clear()
+      save(backup)
+      return
+    }
+    if (op === 'write')
+      return agent(
+        '写作要求：' + prompt + '。只返回可直接使用的 Markdown 文稿。原始资料：\n' + text.slice(0, 70000)
+      )
+    const a = article(id)
+    if (op === 'read') {
+      a.read = true
+      save()
+      return
+    }
+    if (op === 'content') return content(a)
+    if (op === 'summary') {
+      const body = await content(a)
+      const answer = await agent(
+        '用中文总结下文，先写一句结论，再分点概括论据和实践启发。使用 Markdown。补充要求：' +
+          (db.tasks.find((t) => t.id === a.taskId)?.prompt || '无') +
+          '\n原始资料：\n' +
+          a.title +
+          '\n' +
+          body.slice(0, 60000)
+      )
+      article(id).ai = answer
+      const stored = db.archive.find((b) => b.url === a.url)
+      if (stored) stored.ai = answer
+      save()
+      return answer
+    }
+    if (op === 'archive') {
+      const body = await content(a)
+      if (!db.archive.some((b) => b.url === a.url)) {
+        db.archive.unshift({
+          ...a,
+          body,
+          date: dayKey(),
+          topicName: a.topicName || db.topics.find((t) => t.id === a.topic)?.name || '',
+          partial: body === a.excerpt,
+        })
+        save()
+      }
+      return { partial: db.archive.find((b) => b.url === a.url)?.partial }
+    }
+    throw Error('未知操作')
+  }
+  return {
+    get db() {
+      return db
+    },
+    start,
+    action,
+    tick,
+  }
+}

@@ -1,0 +1,127 @@
+export const dayKey = (d = new Date()) =>
+  [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+export const clock = (d = new Date()) => d.toTimeString().slice(0, 5)
+export const matches = (list, task) => list.taskIds.includes(task.id) || list.topics.includes(task.topic)
+export const colors = ['#418264', '#587db5', '#c48541', '#9a72b2', '#bd6156', '#5496a1']
+
+export function seed() {
+  const date = dayKey()
+  const topics = ['AI 与大模型', '开源项目', '工程实践'].map((name, i) => ({
+    id: 't' + i,
+    name,
+    color: colors[i],
+  }))
+  const tasks = [
+    [
+      'Anthropic Engineering',
+      'https://www.anthropic.com/engineering',
+      0,
+      'links',
+      'a[href*="/engineering/"], a[href^="/research/"]:not([href^="/research/team/"])',
+    ],
+    ['OpenAI Blog', 'https://openai.com/news/rss.xml', 0, 'feed'],
+    ['Hugging Face', 'https://huggingface.co/blog/feed.xml', 0, 'feed'],
+    ['GitHub Trending', 'https://github.com/trending', 1, 'github'],
+    ['Simon Willison', 'https://simonwillison.net/atom/everything/', 2, 'feed'],
+    ['Cloudflare Blog', 'https://blog.cloudflare.com/rss/', 2, 'feed'],
+    ['GitHub Blog', 'https://github.blog/feed/', 2, 'feed'],
+  ].map(([name, url, i, kind, selector = ''], j) => ({
+    id: 's' + j,
+    name,
+    url,
+    topic: topics[i].id,
+    kind,
+    selector,
+    prompt: '',
+    limit: 2,
+    enabled: false,
+    time: '08:00',
+  }))
+  const list = {
+    id: 'l0',
+    name: 'Daily Tech Digest',
+    time: '08:00',
+    enabled: false,
+    taskIds: [],
+    topics: topics.map((t) => t.id),
+  }
+  const articles = [
+    [
+      0,
+      '构建高效 AI Agent，Anthropic 的五种实践模式',
+      'https://www.anthropic.com/engineering/building-effective-agents',
+      '从提示链、路由到并行执行，Anthropic 拆解了五种常用的工作流模式。先用简单、可组合的步骤解决问题，再判断哪些环节值得交给自主智能体。',
+    ],
+    [
+      1,
+      '从反馈中学习：让语言模型更好地遵循指令',
+      'https://openai.com/index/instruction-following/',
+      'InstructGPT 如何用人类示范和偏好排序改进回答？实验发现，在遵循用户意图这件事上，参数量更小的模型也能赢得评审者的青睐。',
+    ],
+    [
+      2,
+      '用 1.8B 参数的 SmolVLM 在本地读懂图像',
+      'https://huggingface.co/blog/smolvlm',
+      'Hugging Face 介绍了轻量视觉语言模型的设计与取舍，以及如何在有限的显存下完成图像问答和文档理解。',
+    ],
+    [
+      3,
+      'Ollama：在本地运行和管理大语言模型',
+      'https://github.com/ollama/ollama',
+      '从下载模型到在终端对话，再到接入本地 API，Ollama 把模型管理收进了一组简短的命令。',
+    ],
+    [
+      3,
+      'SQLite 的向量搜索扩展 sqlite-vec',
+      'https://github.com/asg017/sqlite-vec',
+      '这个用 C 编写的扩展让 SQLite 可以存储和检索向量，为本地笔记和离线搜索提供轻量的实现路径。',
+    ],
+    [
+      4,
+      '如何把大型项目拆成可以验证的小步骤',
+      'https://simonwillison.net/2025/Mar/11/using-llms-for-code/',
+      'Simon Willison 分享使用大模型写代码的过程，重点是提供可复现的上下文、反复测试，以及对最终结果负责。',
+    ],
+    [
+      5,
+      'Pingora：Cloudflare 为什么用 Rust 重写代理服务',
+      'https://blog.cloudflare.com/how-we-built-pingora-the-proxy-that-connects-cloudflare-to-the-internet/',
+      '通过重新设计并发模型和连接池，Cloudflare 提高了连接复用率，并降低了维护代理服务的成本。',
+    ],
+    [
+      6,
+      '从 GitHub 远程开发环境看工程效率',
+      'https://github.blog/engineering/engineering-principles/githubs-engineering-team-moved-codespaces/',
+      'GitHub 团队讲述了迁移到 Codespaces 的过程，以及如何用预构建环境缩短新成员第一次运行项目的时间。',
+    ],
+  ].map(([n, title, url, summary], i) => ({
+    id: 'a' + i,
+    title,
+    url,
+    summary,
+    task: tasks[n].name,
+    topic: tasks[n].topic,
+    taskId: tasks[n].id,
+  }))
+  return {
+    version: 1,
+    topics,
+    tasks,
+    lists: [list],
+    drafts: [],
+    archive: [],
+    runs: [],
+    digests: [
+      {
+        id: 'demo',
+        demo: true,
+        name: list.name,
+        date,
+        time: '08:00',
+        listId: list.id,
+        articles,
+        lead: '今天的阅读从如何构建可靠的 AI Agent 开始。Anthropic 总结了五种工作流模式，OpenAI 回顾了人类反馈如何改善模型表现。开源社区里，Ollama 和 sqlite-vec 为搭建本地知识库提供了两块实用的积木。',
+      },
+    ],
+  }
+}

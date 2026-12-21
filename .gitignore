@@ -1,0 +1,12 @@
+node_modules/
+data/
+public/app.js
+.DS_Store
+bin/
+拾页.app/
+.npm-cache/
+.env
+.env.*
+*.bak
+*.log
+daybook-*.json

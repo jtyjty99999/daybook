@@ -1,0 +1,35 @@
+{
+  "name": "daybook",
+  "version": "1.0.0",
+  "description": "拾页 · 支持 Claude Code 的本地阅读与写作工作台",
+  "scripts": {
+    "test": "node --test",
+    "start": "node server.mjs",
+    "build": "node build.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "mac": "./mac-build.sh"
+  },
+  "type": "module",
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "cheerio": "^1.1.2",
+    "dompurify": "^3.5.2",
+    "esbuild": "^0.28.2",
+    "linkedom": "^0.18.15",
+    "lucide-react": "^0.468.0",
+    "marked": "^18.4.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "overrides": {
+    "css-what": "8.1.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jtyjty99999/daybook.git"
+  }
+}
