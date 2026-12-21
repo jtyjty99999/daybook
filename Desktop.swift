@@ -3,7 +3,7 @@ import WebKit
 
 // The local UI and third-party articles live in separate web views.
 // Only the trusted loopback view owns the message handler.
-final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithReply, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     let origin = URL(string: "http://127.0.0.1:4317")!
     var service: Process?
     var attempts = 0
@@ -78,6 +78,7 @@ final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         window.minSize = NSSize(width:920,height:620)
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name:"reader")
+        config.userContentController.addScriptMessageHandler(self, contentWorld:.page, name:"translation")
         appView = WKWebView(frame:window.contentView!.bounds, configuration:config)
         appView.autoresizingMask = [.width,.height]
         appView.navigationDelegate = self
@@ -90,6 +91,36 @@ final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         startWhenReady()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
+
+    // Call only the bundled text-node helper, never page-provided JavaScript.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard message.name == "translation", message.frameInfo.isMainFrame, message.webView === appView,
+              let article = self.article,
+              let input = message.body as? [String:Any],
+              let command = input["command"] as? String, ["collect","apply","restore"].contains(command),
+              let ticket = input["ticket"] as? String, let values = input["values"] as? [String],
+              let path = Bundle.main.url(forResource:"page-text",withExtension:"js"),
+              let script = try? String(contentsOf:path,encoding:.utf8)
+        else { replyHandler(nil,"原网页未就绪"); return }
+        if command == "collect" && article.isLoading {
+            replyHandler(nil,"请等原网页加载完成后再翻译")
+            return
+        }
+        article.callAsyncJavaScript(script, arguments:["command":command,"ticket":ticket,"values":values],
+                                    in:nil, in:.defaultClient) { result in
+            switch result {
+            case .success(let value): replyHandler(value,nil)
+            case .failure: replyHandler(nil,"无法读取网页正文，请等待加载或切换到纯净阅读")
+            }
+        }
+    }
+
+    func webView(_ webView:WKWebView,didCommit navigation:WKNavigation!) {
+        if webView === article {
+            appView.evaluateJavaScript("window.dispatchEvent(new Event('daybook-article-navigation')); void 0")
+        }
+    }
 
     func userContentController(_ userContentController:WKUserContentController, didReceive message:WKScriptMessage) {
         guard message.frameInfo.isMainFrame, message.webView === appView,

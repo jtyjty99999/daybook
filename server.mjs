@@ -41,6 +41,21 @@ const server = createServer(async (req, res) => {
       res.end(readFileSync(root + 'public' + (req.url === '/' ? '/index.html' : req.url)))
       return
     }
+    if (req.method === 'GET' && /^\/snapshot\/[a-zA-Z0-9_-]+$/.test(req.url)) {
+      if (req.headers['sec-fetch-dest'] !== 'iframe' || req.headers['sec-fetch-site'] !== 'same-origin')
+        return res.writeHead(403).end()
+      res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      res.setHeader(
+        'Content-Security-Policy',
+        "sandbox allow-same-origin; default-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+      )
+      try {
+        res.end(await store.snapshot(req.url.split('/').pop()))
+      } catch {
+        res.writeHead(422).end('<body data-daybook-error></body>')
+      }
+      return
+    }
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
     if (req.url === '/health' && req.method === 'GET')
       return res.end(JSON.stringify({ app: 'daybook', ready: !!store }))

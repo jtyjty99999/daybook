@@ -1,3 +1,4 @@
+import { useReaderTranslation } from './reader-translation.jsx'
 import React, { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -913,7 +914,14 @@ function Reader({ ctx, entry, back }) {
     [panel, show] = useState(false),
     [summary, setSummary] = useState(a.ai || stored?.ai),
     [waiting, wait] = useState(false)
+  const translation = useReaderTranslation({ mode, article: a, body, native, act })
   const box = useRef()
+  const switchMode = (next) => {
+    if (next !== mode) {
+      translation.reset()
+      change(next)
+    }
+  }
   useEffect(() => {
     if (mode !== 'web' || !native) return
     const draw = () => {
@@ -927,9 +935,9 @@ function Reader({ ctx, entry, back }) {
       observer.disconnect()
       native.postMessage({})
     }
-  }, [mode, panel])
+  }, [mode, a.url])
   async function read() {
-    change('text')
+    switchMode('text')
     fail('')
     if (!body) {
       const res = await act({ op: 'content', id: a.id })
@@ -955,7 +963,7 @@ function Reader({ ctx, entry, back }) {
         <div className="line">
           <Btn i={ArrowLeft} title="返回" onClick={back} />
           <div className="seg">
-            <Btn className={mode === 'web' ? 'selected' : ''} onClick={() => change('web')}>
+            <Btn className={mode === 'web' ? 'selected' : ''} onClick={() => switchMode('web')}>
               原网页
             </Btn>
             <Btn className={mode === 'text' ? 'selected' : ''} onClick={read}>
@@ -968,6 +976,7 @@ function Reader({ ctx, entry, back }) {
           </a>
         </div>
         <div className="line">
+          {translation.controls}
           <Btn i={SquarePen} onClick={() => write(a)}>
             写笔记
           </Btn>
@@ -984,19 +993,22 @@ function Reader({ ctx, entry, back }) {
           </Btn>
         </div>
       </div>
+      {translation.notice}
       <div className="frame">
         {mode === 'web' ? (
           <div className="web" ref={box}>
             {!native && (
               <>
                 <iframe
+                  hidden={!!translation.translated}
                   key={a.url}
                   src={a.url}
                   title={a.title}
                   sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
                   referrerPolicy="no-referrer"
                 />
-                <div className="hint">
+                {translation.frame}
+                <div className="hint" hidden={!!translation.translated}>
                   网站限制嵌入时，可
                   <a href={a.url} target="_blank" rel="noreferrer">
                     打开原文 ↗
@@ -1010,9 +1022,11 @@ function Reader({ ctx, entry, back }) {
           <div className="paper scroll">
             <div>
               <Source a={a} />
-              <h1>{a.title}</h1>
+              <h1>{translation.translated?.[0] || a.title}</h1>
               {stored?.partial && <p>仅保存了来源提供的摘录</p>}
-              <div className="text">{body || error || '正在提取正文…'}</div>
+              <div className="text">
+                {translation.translated?.slice(1).join('\n\n') || body || error || '正在提取正文…'}
+              </div>
             </div>
           </div>
         )}
@@ -1597,9 +1611,10 @@ function App() {
       })
       const answer = await res.json()
       if (!res.ok) throw Error(answer.error)
-      if (!['content', 'write'].includes(data.op)) await refresh()
+      if (!['content', 'write', 'translate'].includes(data.op)) await refresh()
       return answer
     } catch (e) {
+      if (data.op === 'translate') throw e
       toast(e.message)
     }
   }

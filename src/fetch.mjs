@@ -204,3 +204,53 @@ export async function collect(task, fetchPage = download) {
   if (!results.length) throw Error(errors[0] || '没有发现文章，请检查订阅地址、解析规则或 RSSHub 服务')
   return results
 }
+
+// Browsers cannot edit a cross-origin frame. Supply an inert, non-navigable copy
+// of public content, only to a sandboxed frame with a restrictive response CSP.
+export function staticPage({ html, url }) {
+  const $ = cheerio.load(html)
+  $(
+    'script,noscript,base,meta,object,embed,frame,iframe,form,textarea,input,select,button,template,svg,math,video,audio,portal'
+  ).remove()
+  $('link').not('[rel="stylesheet"]').remove()
+  $('*').each((_, el) => {
+    for (const attr of Object.keys(el.attribs || {})) {
+      const raw = el.attribs[attr]
+      if (
+        [
+          'class',
+          'id',
+          'dir',
+          'lang',
+          'style',
+          'role',
+          'alt',
+          'title',
+          'aria-hidden',
+          'hidden',
+          'translate',
+          'colspan',
+          'rowspan',
+          'width',
+          'height',
+        ].includes(attr)
+      )
+        continue
+      if (el.name === 'link' && attr === 'rel') continue
+      if ((el.name === 'img' && attr === 'src') || (el.name === 'link' && attr === 'href')) {
+        try {
+          const full = web(raw, url)
+          if (full.startsWith('https://')) {
+            el.attribs[attr] = full
+            continue
+          }
+        } catch {}
+      }
+      delete el.attribs[attr]
+    }
+  })
+  $('head').prepend(
+    '<style>body{line-height:1.65;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style>'
+  )
+  return $.html()
+}

@@ -152,6 +152,14 @@ export default function parse({ $, limit }) {
 
 点击存档后按 URL 去重，写入当日日期和正文。按日期和专题划分的目录仅由客户端渲染。网页内容可能在首次阅读和重新抓取之间变更。需要可重复查阅时应尽早存档。
 
+### 翻译和原文恢复
+
+[阅读翻译控制器](../src/reader-translation.jsx) 负责目标语言、批次进度、视图切换和会话缓存。不同视图共用 [分批与校验逻辑](../src/translation.mjs)。每批最多 42 个文本片段、4,200 个 UTF-16 单元。服务检查语言白名单和返回数组的长度、元素类型，避免错行覆盖。已完成的批次按语言及原文复用，译文不写入工作区 JSON。
+
+- macOS 使用带回复的 WKScriptMessageHandler 和独立的 WKContentWorld。构建阶段将 [文本节点操作](../src/page-text.mjs) 打入应用资源。仅本地工作台主框架可发起收集、应用和恢复请求。模型输出写入文本节点，不当作 HTML 执行。节点已变更或导航后旧请求失效。
+- 浏览器版保留原始跨域 iframe。点击翻译后，服务根据文章 ID 抓取公开网页，去掉脚本、表单及可执行属性，返回禁止脚本的同源沙箱 iframe。控制器在静态副本中复用同一文本节点算法。恢复时移除副本并显示原始 iframe。
+- 纯净阅读与本地存档直接按标题和正文段落翻译。停止操作会使当前请求失效，不再提交后续批次，已经启动的 CLI 子进程可继续运行到结束或超时。
+
 ## 4. Claude Code 调用边界
 
 `ask` 通过 `spawn` 启动本机 CLI。工作目录为系统临时目录，提示词经标准输入传递，输出从标准输出读取。使用 `-p`、空工具列表、`--strict-mcp-config`、`--no-session-persistence` 和用户级配置。每次调用超时 120 秒。系统提示要求将来源内容视作不可信资料。
@@ -160,6 +168,7 @@ export default function parse({ $, limit }) {
 | --- | --- | --- |
 | 每任务批量摘要 | 每篇正文前 11,000 个 JS 字符串单位 | 校验 JSON 字符串数组长度和非空项。失败时用每篇正文前 150 个单位生成摘录。 |
 | 今日要点 | 标题和摘要合计前 45,000 | 失败时拼接前 3 条摘要各 75 个单位。 |
+| 阅读翻译 | 每批 4,200 个单位 | 逐项校验 JSON 数组，失败保留原文。 |
 | 侧栏详细总结 | 正文前 60,000 | 结果写回文章及已有同 URL 存档，失败则向界面返回错误。 |
 | AI 辅写 | 稿件标题和正文合计前 70,000 | 返回 Markdown 建议，由用户选择是否追加。 |
 
@@ -188,6 +197,7 @@ export default function parse({ $, limit }) {
 | 方法与路径 | 用途 |
 | --- | --- |
 | `GET /health` | 返回 `app` 与 `ready`。仅用于判断服务就绪，不检查模型授权。 |
+| `GET /snapshot/{id}` | 仅限同源 iframe 请求。按已有文章 ID 返回静态副本，供浏览器网页翻译。 |
 | `GET /state` | 返回工作区以及版本、数据路径、解析器名称和 X 配置状态。空闲时约 25 秒轮询一次，运行中约 1.8 秒一次。 |
 | `GET /export` | 下载持久化工作区 JSON。界面也可从已有状态直接导出。 |
 | `POST /action` | 接收 JSON 操作。要求 `Content-Type: application/json` 和 `X-Daybook: 1`。请求体上限 256 MiB。 |
@@ -207,6 +217,7 @@ export default function parse({ $, limit }) {
 | `edit` / `delete` | `table, row`，专题可附 `members` | 修改任务、专题、清单或稿件。 |
 | `run` | `table, id` | 异步启动目标。 |
 | `read` / `content` / `summary` / `archive` | 文章 `id` | 标为已读、取正文、生成侧栏总结、保存快照。 |
+| `translate` | `texts, language` | 返回同序译文数组，不改变文章。 |
 | `write` | `prompt, text` | 返回写作建议。 |
 | `import` | `backup` | 完整恢复工作区。 |
 | `x-token` | `token` | 保存本地令牌，空串清除文件内容。环境变量优先时拒绝从界面覆盖。 |
@@ -215,7 +226,7 @@ export default function parse({ $, limit }) {
 
 ## 7. 验证和运维
 
-- `npm test` 运行[工作区测试](../test/daybook.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
+- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
 - `npm run doctor` 检查本机构建、缓存、存储、脚本、签名和 Git 隔离。运行服务后执行 `npm run doctor -- --live` 追加网络和远端只读检查。实现见 [scripts/doctor.mjs](../scripts/doctor.mjs)。
 - `npm run mac` 重新生成桌面应用。本地启动日志在 `bin/startup.log`，最近一次宿主状态在 `bin/desktop-status.json`。这两个文件不进入版本库。
 - `DAYBOOK_DATA` 控制数据目录，`CLAUDE_BIN` 指定 CLI，`RSSHUB_URL` 配置作者订阅实例。桌面版固定使用 4317 端口。自定义服务环境时可先在终端启动服务，再打开桌面版复用。

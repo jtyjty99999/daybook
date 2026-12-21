@@ -22,4 +22,6 @@ cat > "$dest/Info.plist" <<'PLIST'
 PLIST
 swiftc -module-cache-path "$PWD/bin/module-cache" Desktop.swift -o "$dest/MacOS/Daybook"
 swift -module-cache-path "$PWD/bin/module-cache" MacIcon.swift "$dest/Resources/Daybook.icns"
+sed 's/^export function/function/' src/page-text.mjs > "$dest/Resources/page-text.js"
+echo 'return pageText(document,command,ticket,values)' >> "$dest/Resources/page-text.js"
 codesign --force --sign - "拾页.app"

@@ -1196,3 +1196,65 @@ iframe {
     flex-wrap: wrap;
   }
 }
+.translate-controls {
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+}
+.translate-controls .btn {
+  border-radius: 8px 0 0 8px;
+  padding: 0 10px;
+}
+.translate-controls select {
+  width: 85px;
+  border-left: none;
+  padding: 0 5px;
+  border-radius: 0 8px 8px 0;
+  font-size: 12px;
+  background: #fafbf9;
+}
+.translation-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 6px 10px;
+  background: #f1f5ee;
+  color: #335341;
+  font-size: 13px;
+}
+.translation-note.error {
+  background: #fff6ec;
+  color: #984623;
+  margin-top: 0;
+}
+.web {
+  position: relative;
+}
+.web iframe.preparing {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+.readerBar > .line:first-child {
+  min-width: 0;
+}
+.readerBar a {
+  overflow: hidden;
+  white-space: nowrap;
+  min-width: 0;
+}
+@media (max-width: 990px) {
+  .readerBar {
+    height: auto;
+    min-height: 60px;
+    flex-wrap: wrap;
+    padding: 10px;
+    gap: 8px;
+  }
+  .readerBar > .line {
+    flex-wrap: wrap;
+  }
+}

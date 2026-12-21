@@ -1,9 +1,10 @@
+import { translateBatch } from './translation.mjs'
 import { searchTopic, saveToken, xToken } from './x-topic.mjs'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, copyFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { dayKey, clock, matches, seed, topicURL } from './data.mjs'
-import { collect, download, extract, web, parsers } from './fetch.mjs'
+import { collect, download, extract, web, parsers, staticPage } from './fetch.mjs'
 import { ask, summarize } from './agent.mjs'
 
 function ensure(ok, msg) {
@@ -299,7 +300,8 @@ export function workspace(dir, services = {}) {
       throw e
     }
   }
-  async function action({ op, table, row, id, prompt, text, backup, members, token }) {
+  async function action({ op, table, row, id, prompt, text, backup, members, token, texts, language }) {
+    if (op === 'translate') return translateBatch(texts, language, agent)
     if (op === 'x-token') return saveToken(dir, token)
     if (op === 'edit' || op === 'delete') return edit(table, row, op === 'delete', members)
     if (op === 'run') return start(table, id).run.id
@@ -362,5 +364,6 @@ export function workspace(dir, services = {}) {
     start,
     action,
     tick,
+    snapshot: async (id) => staticPage(await (services.download || download)(article(id).url)),
   }
 }
