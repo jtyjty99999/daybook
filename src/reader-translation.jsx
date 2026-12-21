@@ -1,3 +1,4 @@
+import { prose } from './article.mjs'
 import React, { useRef, useEffect, useState } from 'react'
 import { Languages, LoaderCircle, Undo2, X } from 'lucide-react'
 import { languages, translateParts } from './translation.mjs'
@@ -5,7 +6,7 @@ import { pageText } from './page-text.mjs'
 
 // A browser keeps the live iframe intact under its translated snapshot.
 // On macOS the isolated script writes directly into the live article instead.
-export function useReaderTranslation({ mode, article, body, native, act }) {
+export function useReaderTranslation({ mode, article, body, layout, native, act }) {
   const [target, setTarget] = useState('zh-CN')
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
@@ -70,7 +71,9 @@ export function useReaderTranslation({ mode, article, body, native, act }) {
     try {
       let doc, parts
       if (mode === 'text') {
-        parts = [article.title, ...body.split(/\n+/).filter((s) => s.trim())]
+        parts = layout
+          ? [article.title, ...prose(layout)]
+          : [article.title, ...body.split(/\n+/).filter((s) => s.trim())]
       } else if (native) {
         if (!bridge) throw Error('请重新构建并启动桌面版后翻译网页')
         parts = await bridge.postMessage({ command: 'collect', ticket: job.ticket, values: [] })

@@ -1,3 +1,4 @@
+import { articleLayout, articleText } from './article.mjs'
 import { wechatPage } from './wechat.mjs'
 import * as cheerio from 'cheerio'
 import { Readability } from '@mozilla/readability'
@@ -43,7 +44,13 @@ export function web(value, base) {
 export function checkAddress(ip) {
   if (blocked.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4')) throw Error('仅支持公开网站')
 }
-export async function download(input, redirects = 0) {
+export function download(input) {
+  return request(input, 0, false)
+}
+export async function downloadImage(input) {
+  return (await request(input, 0, true)).bytes
+}
+async function request(input, redirects, image) {
   const url = web(input)
   if (redirects > 5) throw Error('重定向次数过多')
   const u = new URL(url)
@@ -60,8 +67,9 @@ export async function download(input, redirects = 0) {
           lookup: (_host, _opts, cb) => cb(null, address, family),
           headers: {
             'User-Agent': 'Mozilla/5.0 (compatible; Daybook/1.0; personal feed reader)',
-            Accept:
-              'text/html,application/rss+xml,application/atom+xml,application/xml,application/json,text/plain',
+            Accept: image
+              ? 'image/*'
+              : 'text/html,application/rss+xml,application/atom+xml,application/xml,application/json,text/plain',
           },
           signal: AbortSignal.timeout(18000),
         },
@@ -71,7 +79,7 @@ export async function download(input, redirects = 0) {
   })
   if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
     response.destroy()
-    return download(web(response.headers.location, url), redirects + 1)
+    return request(web(response.headers.location, url), redirects + 1, image)
   }
   if (response.statusCode !== 200) {
     response.destroy()
@@ -81,10 +89,12 @@ export async function download(input, redirects = 0) {
   let size = 0
   for await (const chunk of response) {
     size += chunk.length
-    if (size > 6000000) throw Error('网页超过 6 MB')
+    if (image && size > 12 * 1024 * 1024) throw Error('图片超过 12 MB')
+    if (!image && size > 6000000) throw Error('网页超过 6 MB')
     chunks.push(chunk)
   }
-  return { url, html: Buffer.concat(chunks).toString() }
+  const bytes = Buffer.concat(chunks)
+  return image ? { url, bytes } : { url, html: bytes.toString() }
 }
 const clean = (s) =>
   String(s || '')
@@ -100,9 +110,10 @@ export function extract({ html, url }, selector) {
     $('meta[property="og:title"]').attr('content') || $('h1').first().text() || $('title').text()
   )
   $('script,style,nav,footer,aside,noscript,form,svg').remove()
-  let root = $(selector || 'article.markdown-body,article,main').first()
+  let root = $(selector || 'article.markdown-body,article').first()
+  if (!selector && !root.length) root = $('main,[role=main]').first()
   if (selector && !root.length) throw Error('正文选择器没有匹配内容')
-  if (!selector && !root.is('article.markdown-body')) {
+  if (!selector && !root.is('article.markdown-body') && !root.find('img,pre,code,table').length) {
     try {
       const { document } = parseHTML($.html())
       Object.defineProperty(document, 'documentURI', { value: url })
@@ -111,11 +122,14 @@ export function extract({ html, url }, selector) {
     } catch {}
   }
   if (!root.length) root = $('body')
-  root.find('p,h1,h2,h3,h4,pre,li,br,blockquote,div').each((_, el) => $(el).append('\n\n'))
-  const body = root.text().split(/\n+/).map(clean).filter(Boolean).join('\n\n').slice(0, 200000)
-  if (body.length < 50 || /^(just a moment|access denied|attention required)/i.test(title))
+  const layout = articleLayout(root, url)
+  const body = articleText(layout).slice(0, 200000)
+  if (
+    (body.length < 50 && !root.is('pre,img,code,table') && !root.find('pre,img,code,table').length) ||
+    /^(just a moment|access denied|attention required)/i.test(title)
+  )
     throw Error('没有提取到正文，可能需要登录或执行 JavaScript')
-  return { title: title || url, url, body }
+  return { title: title || url, url, body, layout }
 }
 export function parseFeed({ html, url }, limit) {
   const $ = cheerio.load(html, { xml: true })
@@ -124,10 +138,20 @@ export function parseFeed({ html, url }, limit) {
     .map((_, node) => {
       const el = $(node)
       const link = el.find('link[rel="alternate"],link:not([rel])').first()
+      const raw = el.find('content\\:encoded,content').first().text()
+      const href = link.attr('href') || link.text().trim() || el.find('guid').text()
+      let base = url
+      try {
+        base = web(href, url)
+      } catch {}
+      const layout = raw ? articleLayout(cheerio.load(raw)('body'), base) : null
       return {
+        ...(layout?.length ? { layout } : {}),
         title: clean(el.find('title').text()),
-        url: link.attr('href') || link.text().trim() || el.find('guid').text(),
-        excerpt: plain(el.find('content\\:encoded,content,description,summary').first().text()),
+        url: href,
+        excerpt:
+          (layout && articleText(layout)) ||
+          plain(el.find('content\\:encoded,content,description,summary').first().text()),
       }
     })
     .get()
@@ -178,11 +202,12 @@ export async function collect(task, fetchPage = download) {
       const url = web(item.url, page.url)
       if (seen.has(url) || (task.kind === 'links' && url === page.url)) continue
       seen.add(url)
-      let { body, title, excerpt } = item
+      let { body, title, excerpt, layout } = item
       if (!body && task.kind !== 'twitter') {
         try {
           const full = extract(await fetchPage(url))
           body = full.body
+          layout = full.layout
           if (!title || title.length > 160) title = full.title
         } catch (e) {
           if (!excerpt) throw e
@@ -195,6 +220,7 @@ export async function collect(task, fetchPage = download) {
         title: clean(title || excerpt || url).slice(0, 200),
         body: String(body || excerpt).slice(0, 200000),
         partial: !body,
+        ...(layout ? { layout } : {}),
         ...(item.account ? { account: item.account } : {}),
         taskId: task.id,
         task: task.name,

@@ -72,7 +72,9 @@ final class WechatCapture: NSObject, WKNavigationDelegate, NSWindowDelegate {
         if (location.origin !== 'https://mp.weixin.qq.com') return null
         const root = document.getElementById('js_content')
         if (!root?.getClientRects().length) return null
-        return {title: (text('#activity-name') || document.title).slice(0,300),
+        const copy = root.cloneNode(true)
+        copy.querySelectorAll('style,script,iframe,form').forEach(el => el.remove())
+        return {html: copy.innerHTML, title: (text('#activity-name') || document.title).slice(0,300),
                 body: text('#js_content').slice(0,200000), account: text('#js_name').slice(0,100)}
         """, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
             guard let self = self else { return }

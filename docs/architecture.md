@@ -24,6 +24,7 @@ flowchart LR
     Work --> X
     Work -->|标准输入| CLI
     Work --> JSON
+    Work --> Media[("media/ 本地图片")]
   end
   Parse --> Web["网页、订阅源、RSSHub"]
   X --> Search["X Recent Search"]
@@ -156,9 +157,15 @@ export default function parse({ $, limit }) {
 
 ### 文章与存档
 
-工作区将正文暂存在最多 100 项的内存 Map 中。普通简报保存文章元数据与摘要，微信正文、来源摘录和 X 帖子文本是例外。读取正文时依次考虑已存档的同 URL 正文、微信正文、帖子文本、完整缓存、作者订阅摘录，再尝试重新下载。下载失败时仍可使用已有摘录。
+工作区将正文和版式暂存在最多 100 项的内存 Map 中。简报保留文章元数据、摘要及可用的 `layout`，以便重启后存档仍能保留结构。微信正文、来源摘录和 X 帖子文本另存为文本字段。读取正文时依次考虑已存档的同 URL 正文、微信正文、帖子文本、完整缓存、作者订阅摘录，再尝试重新下载。下载失败时仍可使用已有摘录。
 
 点击存档后按 URL 去重，写入当日日期和正文。按日期和专题划分的目录仅由客户端渲染。网页内容可能在首次阅读和重新抓取之间变更。需要可重复查阅时应尽早存档。
+
+[正文解析](../src/article.mjs)把 HTML 转成受限的语义节点树。代码块保留换行和缩进，图片解析懒加载属性、响应式候选和相对地址。[存档阅读器](../src/archive.jsx)按节点创建 React 元素，不执行源站脚本。手动微信提取把正文 HTML 交给同一解析器处理。旧存档补全按文章 URL 匹配公众号订阅内容，缺失时再尝试原始页面，成功替换前写入备份。
+
+[图片存储](../src/media.mjs)复用网页下载器的公网地址和重定向检查。单张图片上限 12 MiB，按文件头识别栅格格式。每次存档最多处理 120 个不同的图片地址，并发数为 3，新图片总计不超过 64 MiB。图片按 SHA-256 摘要命名，写入数据目录下的 `media/`，重复图片共用一个文件。失败时保留来源地址和替代文字供重试。正常状态轮询不传输这些图片文件。
+
+JSON 备份按引用收集图片并以 Base64 存入 `media` 字段。导入时检查结构、图片摘要及格式，再恢复文件和工作区。手动迁移须携带 `daybook.json` 和 `media/`。仍支持没有版式字段的旧备份。
 
 ### 翻译和原文恢复
 
@@ -166,7 +173,7 @@ export default function parse({ $, limit }) {
 
 - macOS 使用带回复的 WKScriptMessageHandler 和独立的 WKContentWorld。构建阶段将 [文本节点操作](../src/page-text.mjs) 打入应用资源。仅本地工作台主框架可发起收集、应用和恢复请求。模型输出写入文本节点，不当作 HTML 执行。节点已变更或导航后旧请求失效。
 - 浏览器版保留原始跨域 iframe。点击翻译后，服务根据文章 ID 抓取公开网页，去掉脚本、表单及可执行属性，返回禁止脚本的同源沙箱 iframe。控制器在静态副本中复用同一文本节点算法。恢复时移除副本并显示原始 iframe。
-- 纯净阅读与本地存档直接按标题和正文段落翻译。停止操作会使当前请求失效，不再提交后续批次，已经启动的 CLI 子进程可继续运行到结束或超时。
+- 纯净阅读按标题和段落翻译。图文存档只翻译正文文本节点，跳过代码与图片。停止操作会使当前请求失效，不再提交后续批次，已经启动的 CLI 子进程可继续运行到结束或超时。
 
 ## 4. Claude Code 调用边界
 
@@ -207,7 +214,8 @@ export default function parse({ $, limit }) {
 | `GET /health` | 返回 `app` 与 `ready`。仅用于判断服务就绪，不检查模型授权。 |
 | `GET /snapshot/{id}` | 仅限同源 iframe 请求。按已有文章 ID 返回静态副本，供浏览器网页翻译。 |
 | `GET /state` | 返回工作区以及版本、数据路径、解析器名称和 X 配置状态。空闲时约 25 秒轮询一次，运行中约 1.8 秒一次。 |
-| `GET /export` | 下载持久化工作区 JSON。界面也可从已有状态直接导出。 |
+| `GET /export` | 下载含本地图片的工作区 JSON 备份。 |
+| `GET /media/{sha256}` | 按图片摘要读取本地二进制文件。 |
 | `POST /action` | 接收 JSON 操作。要求 `Content-Type: application/json` 和 `X-Daybook: 1`。请求体上限 256 MiB。 |
 
 ```json
@@ -225,6 +233,7 @@ export default function parse({ $, limit }) {
 | `edit` / `delete` | `table, row`，专题可附 `members` | 修改任务、专题、清单或稿件。 |
 | `run` | `table, id` | 异步启动目标。 |
 | `read` / `content` / `summary` / `archive` | 文章 `id` | 标为已读、取正文、生成侧栏总结、保存快照。 |
+| `repair` / `markdown` | 存档 `id` | 补全旧版图文或重试图片，导出含内嵌图片的 Markdown 正文。 |
 | `translate` | `texts, language` | 返回同序译文数组，不改变文章。 |
 | `write` | `prompt, text` | 返回写作建议。 |
 | `import` | `backup` | 完整恢复工作区。 |
@@ -236,11 +245,11 @@ export default function parse({ $, limit }) {
 
 ## 7. 验证和运维
 
-- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[公众号测试](../test/wechat.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
+- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[图文存档测试](../test/archive.test.mjs)、[公众号测试](../test/wechat.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
 - `npm run doctor` 检查本机构建、缓存、存储、脚本、签名和 Git 隔离。运行服务后执行 `npm run doctor -- --live` 追加网络和远端只读检查。实现见 [scripts/doctor.mjs](../scripts/doctor.mjs)。
 - `npm run mac` 重新生成桌面应用。本地启动日志在 `bin/startup.log`，最近一次宿主状态在 `bin/desktop-status.json`。这两个文件不进入版本库。
 - `DAYBOOK_DATA` 控制数据目录，`CLAUDE_BIN` 指定 CLI，`RSSHUB_URL` 配置作者订阅实例。桌面版固定使用 4317 端口。自定义服务环境时可先在终端启动服务，再打开桌面版复用。
 
 ### 当前设计的适用范围
 
-单文件存储和整库轮询适合单人、中小规模的本地资料库。随着存档正文增加，同步写入、响应体积及客户端全文检索成本会同步增长。如果这些成本影响阅读体验，可优先分离正文与索引、增加分页和增量同步。引入多进程或多人访问前，需要先解决写入协调和身份验证。
+JSON 存储和整库轮询适合单人、中小规模的本地资料库。随着存档正文增加，同步写入、响应体积及客户端全文检索成本会同步增长。如果这些成本影响阅读体验，可优先分离正文与索引、增加分页和增量同步。引入多进程或多人访问前，需要先解决写入协调和身份验证。

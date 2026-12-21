@@ -1,6 +1,7 @@
+import { articleLayout, articleText } from './article.mjs'
 import { load } from 'cheerio'
 import { randomUUID } from 'node:crypto'
-import { wechatDirectory, wechatArticleURL } from './data.mjs'
+import { wechatDefaults, wechatDirectory, wechatArticleURL } from './data.mjs'
 
 const feedURL = /^https:\/\/wechat2rss\.xlab\.app\/feed\/[0-9a-f]{40}\.xml$/
 export function checkSearch({ accounts, query, limit }) {
@@ -46,19 +47,6 @@ export function directory(html) {
   return [...found.values()]
 }
 
-export function wechatBody(root) {
-  root.find('script,style,iframe,form,noscript,svg,template,video,audio,[hidden]').remove()
-  root.find('br').replaceWith('\n')
-  root.find('p,div,li,section,h1,h2,h3,h4,blockquote,pre,tr').append('\n')
-  return root
-    .text()
-    .split(/\n+/)
-    .map((s) => s.replace(/[\s\u200b]+/g, ' ').trim())
-    .filter(Boolean)
-    .join('\n\n')
-    .slice(0, 200000)
-}
-
 export function wechatPage({ html, url }) {
   const $ = load(html)
   const root = $('#js_content').first()
@@ -67,10 +55,17 @@ export function wechatPage({ html, url }) {
     $('meta[property="og:title"]').attr('content') ||
     $('title').text()
   ).trim()
-  const body = wechatBody(root)
+  const layout = articleLayout(root, url)
+  const body = articleText(layout).slice(0, 200000)
   if (!title || !body || /captcha|verify/i.test(new URL(url).pathname))
     throw Error('微信需要验证或正文不可用，请在「微信公众号 → 导入单篇」中打开网页提取，或粘贴正文')
-  return { url: wechatArticleURL(url), title, body, account: $('#js_name').text().trim().slice(0, 100) }
+  return {
+    url: wechatArticleURL(url),
+    title,
+    body,
+    layout,
+    account: $('#js_name').text().trim().slice(0, 100),
+  }
 }
 
 export function feedArticles(html, account) {
@@ -91,10 +86,11 @@ export function feedArticles(html, account) {
       const title = item.find('title').first().text().trim().slice(0, 300)
       const content = item.find('content\\:encoded,content').first().text()
       if (!title || !content) return
-      const body = wechatBody(load(content)('body'))
+      const layout = articleLayout(load(content)('body'), url)
+      const body = articleText(layout).slice(0, 200000)
       if (!body) return
       const published = Date.parse(item.find('pubDate,published,updated').first().text()) || 0
-      results.push({ title, url, body, account, published })
+      results.push({ title, url, body, account, published, layout })
     })
   if (!results.length) throw Error('订阅源未提供可读的微信正文')
   return results
@@ -116,6 +112,13 @@ export function wechatService(fetchPage) {
       throw e
     }
   }
+  const feed = (account) => cached(account.url, 600000, (html) => feedArticles(html, account.name))
+  async function lookup(article, task) {
+    const accounts = task?.kind === 'wechat' ? task.accounts : wechatDefaults
+    const account = accounts.find((a) => a.name === article.account)
+    if (!account) return
+    return (await feed(account)).find((a) => a.url === article.url)
+  }
   async function search(task) {
     checkSearch(task)
     const terms = task.query.toLowerCase().split(/\s+/).filter(Boolean)
@@ -123,7 +126,7 @@ export function wechatService(fetchPage) {
       warnings = []
     for (const account of task.accounts) {
       try {
-        const items = await cached(account.url, 600000, (html) => feedArticles(html, account.name))
+        const items = await feed(account)
         for (const item of items) {
           const text = (item.title + ' ' + item.body).toLowerCase()
           if (terms.every((t) => text.includes(t)) && !matched.has(item.url)) matched.set(item.url, item)
@@ -147,5 +150,5 @@ export function wechatService(fetchPage) {
     }))
     return { batch, warning: warnings.join('；') }
   }
-  return { search, run, accounts: () => cached(wechatDirectory, 21600000, directory) }
+  return { search, run, lookup, accounts: () => cached(wechatDirectory, 21600000, directory) }
 }

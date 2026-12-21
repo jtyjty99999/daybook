@@ -1,3 +1,4 @@
+import { ArchivedArticle, savedMessage } from './archive.jsx'
 import { WechatFields, WechatImport } from './wechat.jsx'
 import { useReaderTranslation } from './reader-translation.jsx'
 import React, { useState, useEffect, useRef } from 'react'
@@ -981,7 +982,17 @@ function Reader({ ctx, entry, back }) {
     [panel, show] = useState(false),
     [summary, setSummary] = useState(a.ai || stored?.ai),
     [waiting, wait] = useState(false)
-  const translation = useReaderTranslation({ mode, article: a, body, native, act })
+  const translation = useReaderTranslation({
+    mode,
+    article: a,
+    body: stored?.body || body,
+    layout: stored?.layout,
+    native,
+    act,
+  })
+  useEffect(() => {
+    if (mode === 'text' && stored?.layout) translation.reset()
+  }, [Boolean(stored?.layout)])
   const box = useRef()
   const switchMode = (next) => {
     if (next !== mode) {
@@ -1056,7 +1067,7 @@ function Reader({ ctx, entry, back }) {
             i={stored ? BookmarkCheck : working.includes(a.id) ? LoaderCircle : Bookmark}
             onClick={() => archive(a)}
           >
-            {stored ? '已存档' : '存档'}
+            {stored ? '已存档' : working.includes(a.id) ? '存档中…' : '存档'}
           </Btn>
         </div>
       </div>
@@ -1091,9 +1102,19 @@ function Reader({ ctx, entry, back }) {
               <Source a={a} />
               <h1>{translation.translated?.[0] || a.title}</h1>
               {stored?.partial && <p>仅保存了来源提供的摘录</p>}
-              <div className="text">
-                {translation.translated?.slice(1).join('\n\n') || body || error || '正在提取正文…'}
-              </div>
+              {stored ? (
+                <ArchivedArticle
+                  stored={stored}
+                  translated={translation.translated}
+                  act={act}
+                  toast={ctx.toast}
+                  reset={translation.reset}
+                />
+              ) : (
+                <div className="text">
+                  {translation.translated?.slice(1).join('\n\n') || body || error || '正在提取正文…'}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1184,7 +1205,21 @@ function LibraryPage({ ctx }) {
           title="导出 Markdown"
           i={Download}
           kind="ghost"
-          onClick={() => download(title + '.md', body)}
+          onClick={async () => {
+            if (!r.layout) return download(title + '.md', body)
+            const answer = await ctx.act({ op: 'markdown', id: r.id })
+            if (answer)
+              download(
+                title + '.md',
+                '# ' +
+                  title +
+                  '\n\n' +
+                  r.url +
+                  '\n\n' +
+                  answer.result +
+                  (r.ai ? '\n\n## AI 总结\n\n' + r.ai : '')
+              )
+          }}
         />
       </div>
     )
@@ -1485,18 +1520,21 @@ function SettingsPage({ ctx }) {
       <div className="card">
         <h2>数据与迁移</h2>
         <p>{db.dir}/daybook.json</p>
-        <p>备份包含任务、清单、专题、简报、稿件和文章存档。自定义脚本需另行复制 parsers 目录。</p>
+        <p>
+          备份包含任务、清单、专题、简报、稿件、文章存档和本地图片。自定义脚本需另行复制 parsers 目录。
+        </p>
         <div className="line">
           <Btn
             i={Download}
             kind="primary"
-            onClick={() => {
-              const { versionInfo, dir, parsers, xReady, ...data } = db
-              download(
-                'daybook-' + dayKey() + '.json',
-                JSON.stringify(data, null, 2),
-                'application/json'
-              )
+            onClick={async () => {
+              try {
+                const res = await fetch('/export')
+                if (!res.ok) throw Error((await res.json()).error)
+                download('daybook-' + dayKey() + '.json', await res.blob(), 'application/json')
+              } catch (e) {
+                toast(e.message)
+              }
             }}
           >
             导出备份
@@ -1681,9 +1719,15 @@ function App() {
       const answer = await res.json()
       if (!res.ok) throw Error(answer.error)
       if (
-        !['content', 'write', 'translate', 'wechat-search', 'wechat-directory', 'wechat-fetch'].includes(
-          data.op
-        )
+        ![
+          'content',
+          'write',
+          'markdown',
+          'translate',
+          'wechat-search',
+          'wechat-directory',
+          'wechat-fetch',
+        ].includes(data.op)
       )
         await refresh()
       return answer
@@ -1731,7 +1775,7 @@ function App() {
   async function archive(a) {
     work((w) => [...w, a.id])
     const response = await act({ op: 'archive', id: a.id })
-    if (response) toast(response.result?.partial ? '未能获取全文，已保存来源摘录' : '已保存到资料库')
+    if (response) toast(savedMessage(response.result))
     work((w) => w.filter((x) => x !== a.id))
   }
   const ctx = {

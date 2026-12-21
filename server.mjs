@@ -41,6 +41,18 @@ const server = createServer(async (req, res) => {
       res.end(readFileSync(root + 'public' + (req.url === '/' ? '/index.html' : req.url)))
       return
     }
+    if (req.method === 'GET' && /^\/media\/[a-f0-9]{64}$/.test(req.url)) {
+      try {
+        const { bytes, type } = store.media(req.url.slice(7))
+        res.setHeader('Content-Type', type)
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox")
+        res.end(bytes)
+      } catch {
+        res.writeHead(404).end()
+      }
+      return
+    }
     if (req.method === 'GET' && /^\/snapshot\/[a-zA-Z0-9_-]+$/.test(req.url)) {
       if (req.headers['sec-fetch-dest'] !== 'iframe' || req.headers['sec-fetch-site'] !== 'same-origin')
         return res.writeHead(403).end()
@@ -61,7 +73,7 @@ const server = createServer(async (req, res) => {
       return res.end(JSON.stringify({ app: 'daybook', ready: !!store }))
     if (req.url === '/export' && req.method === 'GET') {
       res.setHeader('Content-Disposition', 'attachment; filename="daybook.json"')
-      return res.end(JSON.stringify(store.db, null, 2))
+      return res.end(JSON.stringify(store.backup(), null, 2))
     }
     if (req.url === '/state' && req.method === 'GET')
       return res.end(

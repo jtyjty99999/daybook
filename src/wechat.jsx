@@ -1,3 +1,4 @@
+import { savedMessage } from './archive.jsx'
 import React, { useState, useEffect } from 'react'
 import { Search, Bookmark, Check, X, LoaderCircle, ExternalLink } from 'lucide-react'
 import { wechatDefaults, wechatDirectory, wechatArticleURL } from './data.mjs'
@@ -185,8 +186,8 @@ export function WechatFields({ r, put, ctx }) {
                     disabled={saved || busy}
                     title={saved ? '已存档' : '存档到资料库'}
                     onClick={async () => {
-                      if (await request('wechat-save', { ...item, topic: r.topic }))
-                        ctx.toast('已存档到资料库')
+                      const result = await request('wechat-save', { ...item, topic: r.topic })
+                      if (result) ctx.toast(savedMessage(result))
                     }}
                   >
                     {saved ? <Check size={16} /> : <Bookmark size={16} />}
@@ -211,7 +212,11 @@ export function WechatImport({ ctx, topic }) {
     disabled: busy,
     onChange: (e) => {
       fail('')
-      update({ ...row, [key]: e.target.value })
+      update({
+        ...row,
+        ...(['body', 'url'].includes(key) ? { html: undefined, layout: undefined } : {}),
+        [key]: e.target.value,
+      })
     },
   })
   async function run(action) {
@@ -222,13 +227,21 @@ export function WechatImport({ ctx, topic }) {
       if (action === 'save') {
         const { result } = await ctx.act({ op: 'wechat-save', row: { ...row, url } })
         ctx.go('library')
-        ctx.toast(result.existing ? '文章已在资料库中' : '微信文章已存档')
+        ctx.toast(
+          result.images ? savedMessage(result) : result.existing ? '文章已在资料库中' : '微信文章已存档'
+        )
       } else {
         const article =
           action === 'web'
             ? await bridge.postMessage({ url })
             : (await ctx.act({ op: 'wechat-fetch', row: { url } })).result
-        update({ ...row, ...article, url: wechatArticleURL(article.url || url) })
+        update({
+          ...row,
+          html: undefined,
+          layout: undefined,
+          ...article,
+          url: wechatArticleURL(article.url || url),
+        })
       }
     } catch (e) {
       fail(e.message === 'Invalid URL' ? '请粘贴有效的微信文章链接' : e.message || String(e))
@@ -295,7 +308,11 @@ export function WechatImport({ ctx, topic }) {
       <div className="field">
         <strong>正文</strong>
         <textarea aria-label="正文" required rows={8} maxLength={200000} {...bind('body')} />
-        <span>确认后保存到本地资料库，不会创建定时任务或调用 AI。</span>
+        <span>
+          {row.html || row.layout
+            ? '保留原始图文与代码。编辑正文或链接后将仅保存文本。'
+            : '手动粘贴仅保存文本，不包含图片。'}
+        </span>
       </div>
       <div className="line submit">
         <button type="button" className="btn" onClick={ctx.close}>

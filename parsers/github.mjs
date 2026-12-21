@@ -1,3 +1,4 @@
+import { articleLayout, articleText } from '../src/article.mjs'
 // Site parsers are trusted, local ES modules. Return articles or links to fetch.
 export default function github({ $, url, limit }) {
   if (new URL(url).pathname.startsWith('/trending')) {
@@ -10,11 +11,16 @@ export default function github({ $, url, limit }) {
       }))
       .get()
   }
+  const layout = articleLayout(
+    $('article.markdown-body, #readme .markdown-body, .markdown-body').first(),
+    url
+  )
   return [
     {
       title: $('title').text(),
       url,
-      body: $('#readme, article.markdown-body, .markdown-body').first().text().trim(),
+      body: articleText(layout),
+      layout,
     },
   ]
 }

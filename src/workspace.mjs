@@ -1,3 +1,6 @@
+import { articleLayout, articleText, checkLayout } from './article.mjs'
+import { mediaStore } from './media.mjs'
+import { load } from 'cheerio'
 import { checkSearch, wechatPage, wechatService } from './wechat.mjs'
 import { translateBatch } from './translation.mjs'
 import { searchTopic, saveToken, xToken } from './x-topic.mjs'
@@ -96,6 +99,7 @@ export function validate(state) {
           )
           ensure(a.postText === undefined || str(a.postText), '无效的帖子内容')
           ensure(a.interactions === undefined || Number.isFinite(a.interactions), '无效的互动数')
+          if (a.layout !== undefined) checkLayout(a.layout)
           web(a.url)
         }
       }
@@ -107,14 +111,15 @@ export function validate(state) {
 export function workspace(dir, services = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = join(dir, 'daybook.json')
+  const media = mediaStore(dir, services.downloadImage)
   const agent = services.agent || ask
   const fetchPage = services.download || download
   const wechat = wechatService(fetchPage)
   let db = existsSync(file) ? validate(JSON.parse(readFileSync(file, 'utf8'))) : seed()
   const busy = new Set()
   const cache = new Map()
-  function remember(id, body) {
-    cache.set(id, body)
+  function remember(id, body, layout) {
+    cache.set(id, { body, layout })
     if (cache.size > 100) cache.delete(cache.keys().next().value)
   }
   function save(next = db) {
@@ -231,7 +236,7 @@ export function workspace(dir, services = {}) {
           for (const a of batch) a.summary = a.body.slice(0, 150) + '…'
         }
         for (const a of batch) {
-          remember(a.id, a.body)
+          remember(a.id, a.body, a.layout)
           const { body, ...meta } = a
           if (a.partial) meta.excerpt = body
           if (t.kind === 'wechat') meta.wechatText = body
@@ -315,21 +320,34 @@ export function workspace(dir, services = {}) {
     if (saved) return saved.body
     if (a.wechatText) return a.wechatText
     if (a.postText) return a.postText
-    if (cache.has(a.id) && !a.partial) return cache.get(a.id)
+    if (cache.has(a.id) && !a.partial) return cache.get(a.id).body
+    if (a.layout && !a.partial) return articleText(a.layout)
     if (a.partial && a.excerpt && db.tasks.find((t) => t.id === a.taskId)?.kind === 'twitter')
       return a.excerpt
     try {
       const t = db.tasks.find((t) => t.id === a.taskId)
-      const { body } = extract(
+      const { body, layout } = extract(
         await (services.download || download)(a.url),
         t?.kind === 'page' ? t.selector : ''
       )
-      remember(a.id, body)
+      remember(a.id, body, layout)
       return body
     } catch (e) {
       if (a.excerpt) return a.excerpt
       throw e
     }
+  }
+  async function recoverLayout(a) {
+    const task = db.tasks.find((t) => t.id === a.taskId)
+    if (a.account) {
+      const item = await wechat.lookup(a, task).catch(() => null)
+      if (item?.layout) return item.layout
+    }
+    const full = extract(await fetchPage(a.url), task?.kind === 'page' ? task.selector : '')
+    return full.layout
+  }
+  function archiveInfo(a) {
+    return { partial: !!a.partial, ...media.stats(a.layout) }
   }
   async function action({ op, table, row, id, prompt, text, backup, members, token, texts, language }) {
     if (op === 'wechat-directory') return wechat.accounts()
@@ -337,6 +355,27 @@ export function workspace(dir, services = {}) {
     if (op === 'wechat-fetch') {
       const url = wechatArticleURL(row.url)
       return wechatPage(await fetchPage(url))
+    }
+    if (op === 'markdown') {
+      const stored = find('archive', id)
+      return stored.layout ? media.markdown(stored) : stored.body
+    }
+    if (op === 'repair') {
+      const stored = find('archive', id)
+      const source = stored.layout || (await recoverLayout(stored))
+      ensure(source?.length, '未找到可恢复的正文，已保留原存档')
+      const layout = await media.localize(source)
+      ensure(db.archive.includes(stored), '资料已更改，请重新打开')
+      if (!stored.layout) {
+        const fresh = articleText(layout)
+        ensure(fresh.length >= stored.body.length * 0.7, '新正文不完整，已保留原存档')
+        copyFileSync(file, file + '.' + Date.now() + '.bak')
+        stored.body = fresh
+        stored.partial = false
+      }
+      stored.layout = layout
+      save()
+      return archiveInfo(stored)
     }
     if (op === 'wechat-save') {
       const url = wechatArticleURL(row.url)
@@ -351,6 +390,10 @@ export function workspace(dir, services = {}) {
           row.body.length <= 200000,
         '请填写标题和正文，正文限 20 万字'
       )
+      const source = row.html ? articleLayout(load(row.html)('body'), url) : row.layout
+      const layout = source ? await media.localize(source) : undefined
+      const existing = db.archive.find((a) => a.url === url)
+      if (existing) return { existing: true, id: existing.id }
       const topic = row.topic ? find('topics', row.topic) : null
       const id = randomUUID()
       db.archive.unshift({
@@ -358,6 +401,7 @@ export function workspace(dir, services = {}) {
         url,
         title: row.title.trim(),
         body: row.body.trim(),
+        ...(layout ? { layout } : {}),
         account: str(row.account) ? row.account.trim().slice(0, 100) : '',
         published: Number.isFinite(row.published) ? row.published : 0,
         task: '微信公众号',
@@ -367,7 +411,7 @@ export function workspace(dir, services = {}) {
         topicName: topic?.name || '',
       })
       save()
-      return { id }
+      return { id, ...media.stats(layout) }
     }
     if (op === 'translate') return translateBatch(texts, language, agent)
     if (op === 'x-token') return saveToken(dir, token)
@@ -376,6 +420,8 @@ export function workspace(dir, services = {}) {
     if (op === 'import') {
       ensure(!busy.size, '请等待当前任务完成')
       validate(backup)
+      media.restore(backup, backup.media)
+      delete backup.media
       copyFileSync(file, file + '.' + Date.now() + '.bak')
       for (const run of backup.runs) if (run.status === 'running') run.status = 'interrupted'
       cache.clear()
@@ -410,11 +456,24 @@ export function workspace(dir, services = {}) {
       return answer
     }
     if (op === 'archive') {
-      const body = await content(a)
+      let body = await content(a)
+      const existing = db.archive.find((b) => b.url === a.url)
+      if (existing) return archiveInfo(existing)
+      let source = cache.get(a.id)?.layout || a.layout
+      if (!source && a.wechatText) {
+        source = await recoverLayout(a).catch(() => null)
+        if (source?.length) body = articleText(source)
+      }
+      const layout = source ? await media.localize(source) : undefined
+      ensure(
+        db.digests.some((d) => d.articles.includes(a)) || db.archive.includes(a),
+        '资料已更改，请重新打开'
+      )
       if (!db.archive.some((b) => b.url === a.url)) {
         const { wechatText, ...meta } = a
         db.archive.unshift({
           ...meta,
+          ...(layout ? { layout } : {}),
           body,
           date: dayKey(),
           topicName: a.topicName || db.topics.find((t) => t.id === a.topic)?.name || '',
@@ -422,7 +481,7 @@ export function workspace(dir, services = {}) {
         })
         save()
       }
-      return { partial: db.archive.find((b) => b.url === a.url)?.partial }
+      return archiveInfo(db.archive.find((b) => b.url === a.url))
     }
     throw Error('未知操作')
   }
@@ -433,6 +492,8 @@ export function workspace(dir, services = {}) {
     start,
     action,
     tick,
+    backup: () => media.backup(db),
+    media: (key) => media.read(key),
     snapshot: async (id) => staticPage(await (services.download || download)(article(id).url)),
   }
 }
