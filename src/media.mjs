@@ -78,7 +78,7 @@ export function mediaStore(dir, fetchImage = downloadImage) {
   }
   const references = (db) =>
     new Set(
-      db.archive.flatMap((a) =>
+      [...db.archive, ...db.copies].flatMap((a) =>
         images(a.layout)
           .map((img) => img.asset)
           .filter(Boolean)

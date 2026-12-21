@@ -110,6 +110,8 @@ export function seed() {
     lists: [list],
     drafts: [],
     archive: [],
+    folders: [],
+    copies: [],
     runs: [],
     digests: [
       {

@@ -1,3 +1,4 @@
+import { changePersonal, validatePersonal } from './personal.mjs'
 import { articleLayout, articleText, checkLayout } from './article.mjs'
 import { mediaStore } from './media.mjs'
 import { load } from 'cheerio'
@@ -19,7 +20,10 @@ const validId = (id) => str(id) && /^[a-zA-Z0-9_-]{1,80}$/.test(id)
 const tables = ['tasks', 'topics', 'lists', 'drafts']
 export function validate(state) {
   ensure(state.version === 1, '不支持的备份格式')
-  for (const key of [...tables, 'digests', 'archive', 'runs']) {
+  if (state.folders === undefined) state.folders = []
+  if (state.copies === undefined) state.copies = []
+  for (const key of [...tables, 'digests', 'archive', 'runs', 'folders', 'copies']) {
+    const stored = key === 'archive' || key === 'copies'
     const rows = state[key]
     ensure(
       Array.isArray(rows) &&
@@ -28,7 +32,7 @@ export function validate(state) {
       '无效的数据表 ' + key
     )
     for (const r of rows) {
-      if (key !== 'archive') ensure(str(r.name) && r.name.trim(), '请填写名称')
+      if (!stored) ensure(str(r.name) && r.name.trim(), '请填写名称')
       if (['tasks', 'lists'].includes(key))
         ensure(
           /^([01]\d|2[0-3]):[0-5]\d$/.test(r.time) && typeof r.enabled === 'boolean',
@@ -80,13 +84,13 @@ export function validate(state) {
             r.logs.every((l) => str(l.name) && str(l.message)),
           '运行记录错误'
         )
-      if (key === 'digests' || key === 'archive') {
+      if (key === 'digests' || stored) {
         ensure(
           str(r.date) &&
-            (key === 'archive' ? str(r.body) : Array.isArray(r.articles) && str(r.lead) && str(r.time)),
+            (stored ? str(r.body) : Array.isArray(r.articles) && str(r.lead) && str(r.time)),
           '资料格式错误'
         )
-        for (const a of key === 'archive' ? [r] : r.articles) {
+        for (const a of stored ? [r] : r.articles) {
           ensure(
             validId(a.id) && str(a.url) && str(a.title) && str(a.summary) && str(a.task) && str(a.topic),
             '文章格式错误'
@@ -105,6 +109,7 @@ export function validate(state) {
       }
     }
   }
+  validatePersonal(state, validId)
   return state
 }
 
@@ -308,14 +313,18 @@ export function workspace(dir, services = {}) {
           start(table, item.id, now)
       }
   }
+  function storedArticle(id) {
+    return db.copies.find((a) => a.id === id) || find('archive', id)
+  }
   function article(id) {
     for (const d of db.digests) {
       const a = d.articles.find((a) => a.id === id)
       if (a) return a
     }
-    return find('archive', id)
+    return storedArticle(id)
   }
   async function content(a) {
+    if (db.copies.includes(a)) return a.body
     const saved = db.archive.find((b) => b.url === a.url)
     if (saved) return saved.body
     if (a.wechatText) return a.wechatText
@@ -350,6 +359,20 @@ export function workspace(dir, services = {}) {
     return { partial: !!a.partial, ...media.stats(a.layout) }
   }
   async function action({ op, table, row, id, prompt, text, backup, members, token, texts, language }) {
+    if (
+      [
+        'folder-create',
+        'folder-rename',
+        'folder-delete',
+        'article-copy',
+        'copy-move',
+        'copy-remove',
+      ].includes(op)
+    ) {
+      const { next, folderId } = changePersonal(db, op, id, row)
+      save(validate(next))
+      return { folderId }
+    }
     if (op === 'wechat-directory') return wechat.accounts()
     if (op === 'wechat-search') return wechat.search(row)
     if (op === 'wechat-fetch') {
@@ -357,15 +380,15 @@ export function workspace(dir, services = {}) {
       return wechatPage(await fetchPage(url))
     }
     if (op === 'markdown') {
-      const stored = find('archive', id)
+      const stored = storedArticle(id)
       return stored.layout ? media.markdown(stored) : stored.body
     }
     if (op === 'repair') {
-      const stored = find('archive', id)
+      const stored = storedArticle(id)
       const source = stored.layout || (await recoverLayout(stored))
       ensure(source?.length, '未找到可恢复的正文，已保留原存档')
       const layout = await media.localize(source)
-      ensure(db.archive.includes(stored), '资料已更改，请重新打开')
+      ensure(db.archive.includes(stored) || db.copies.includes(stored), '资料已更改，请重新打开')
       if (!stored.layout) {
         const fresh = articleText(layout)
         ensure(fresh.length >= stored.body.length * 0.7, '新正文不完整，已保留原存档')
@@ -449,13 +472,17 @@ export function workspace(dir, services = {}) {
           '\n' +
           body.slice(0, 60000)
       )
-      article(id).ai = answer
-      const stored = db.archive.find((b) => b.url === a.url)
-      if (stored) stored.ai = answer
+      const target = article(id)
+      target.ai = answer
+      if (!db.copies.includes(target)) {
+        const stored = db.archive.find((b) => b.url === a.url)
+        if (stored) stored.ai = answer
+      }
       save()
       return answer
     }
     if (op === 'archive') {
+      ensure(!db.copies.includes(a), '个人副本已存档')
       let body = await content(a)
       const existing = db.archive.find((b) => b.url === a.url)
       if (existing) return archiveInfo(existing)

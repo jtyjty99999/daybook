@@ -42,7 +42,7 @@ const slides = [
   ['sources', '抓取任务', '为每个来源选择解析方式。任务可以独立定时，也可以编入同一份阅读清单。'],
   ['daily-digest', '每日简报', '先看今日要点，再按专题筛选。点击文章标题读原文，点击书签保存正文。'],
   ['writing', '写作空间', '插入文章摘要和原文链接，预览 Markdown 稿件，按需请求 Claude Code 辅写。'],
-  ['library', '资料库', '按日期和专题找回简报、稿件与存档，点击下载图标即可导出 Markdown。'],
+  ['library', '资料库', '在系统空间按日期找回文章，复制到个人空间，用多级文件夹整理阅读素材。'],
 ]
 const dialog = select('dialog')
 const viewer = select('.showcase')

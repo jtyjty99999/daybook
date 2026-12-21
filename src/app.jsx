@@ -1,3 +1,5 @@
+import { SpaceTabs, PersonalSpace, SpaceForm, ArticleActions, spaceTitles } from './personal.jsx'
+import { folderPath } from './personal.mjs'
 import { ArchivedArticle, savedMessage } from './archive.jsx'
 import { WechatFields, WechatImport } from './wechat.jsx'
 import { useReaderTranslation } from './reader-translation.jsx'
@@ -35,6 +37,7 @@ import {
   Rows3,
   Folder,
   FolderOpen,
+  FolderPlus,
   FileText,
   Download,
   Upload,
@@ -114,7 +117,8 @@ const renderMd = (s) => ({
 })
 const iconProps = { size: 17, strokeWidth: 1.8 }
 const source = (a) => new URL(a.url).hostname.replace(/^www\./, '')
-const saved = (db, a) => db.archive.find((b) => b.url === a.url)
+const saved = (db, a) =>
+  a.sourceId ? db.copies.find((b) => b.id === a.id) || a : db.archive.find((b) => b.url === a.url)
 const topicOf = (db, a) =>
   db.topics.find((t) => t.id === a.topic) || { name: a.topicName || '未分类', color: '#7e8984' }
 const download = (name, body, type = 'text/markdown') => {
@@ -1174,7 +1178,7 @@ function digestText(d, db) {
   return s
 }
 function LibraryPage({ ctx }) {
-  const { db, open, showDigest, write } = ctx
+  const { db, open, showDigest, write, location } = ctx
   const rows = [...db.digests, ...db.archive, ...db.drafts]
   const dates = [...new Set(rows.map((r) => r.date))].sort().reverse()
   function file(r) {
@@ -1187,13 +1191,20 @@ function LibraryPage({ ctx }) {
       ? '# ' + title + '\n\n' + r.url + '\n\n' + r.body + (r.ai ? '\n\n## AI 总结\n\n' + r.ai : '')
       : r.body
     return (
-      <div className="row file" key={r.id}>
+      <div className="row file library-file" key={r.id}>
         <button
           className="line"
           onClick={() => (isDoc ? showDigest(r) : r.url ? open(r, true) : write(null, r))}
         >
           <Icon size={16} />
-          {title}
+          <span>
+            <span>{title}</span>
+            {r.sourceId && (
+              <small>
+                {r.account || r.task} · {r.copiedOn} 复制
+              </small>
+            )}
+          </span>
           {isDoc && (
             <small>
               {r.time}
@@ -1201,6 +1212,7 @@ function LibraryPage({ ctx }) {
             </small>
           )}
         </button>
+        {r.url && <ArticleActions ctx={ctx} item={r} />}
         <Btn
           title="导出 Markdown"
           i={Download}
@@ -1226,27 +1238,46 @@ function LibraryPage({ ctx }) {
   }
   return (
     <>
-      <Header title="资料库" sub="按本地日期浏览简报、稿件与文章存档。">
+      <Header
+        title="资料库"
+        sub={
+          location === null
+            ? '按日期浏览简报、稿件和已存档的文章。'
+            : '用文件夹整理文章副本，系统空间保留原文。'
+        }
+      >
+        {location !== null && (
+          <Btn kind="primary" i={FolderPlus} onClick={() => ctx.modal({ space: 'folder-create' })}>
+            新建文件夹
+          </Btn>
+        )}
         <Btn i={Search} onClick={() => ctx.modal('search')}>
           搜索
         </Btn>
       </Header>
-      {!dates.length && <Blank title="暂无资料" />}
-      {dates.map((date, i) => {
-        const items = rows.filter((r) => r.date === date)
-        const tagged = items.filter((a) => a.url && a.topic)
-        const tags = [...new Set(tagged.map((a) => topicOf(db, a).name))]
-        return (
-          <FolderRow key={date} title={date + (date === dayKey() ? ' · 今天' : '')} initial={!i}>
-            {items.filter((a) => !tagged.includes(a)).map(file)}
-            {tags.map((t) => (
-              <FolderRow key={t} title={t} initial>
-                {tagged.filter((a) => topicOf(db, a).name === t).map(file)}
+      <SpaceTabs ctx={ctx} systemCount={rows.length} />
+      {location !== null ? (
+        <PersonalSpace ctx={ctx} file={file} />
+      ) : (
+        <>
+          {!dates.length && <Blank title="暂无资料" />}
+          {dates.map((date, i) => {
+            const items = rows.filter((r) => r.date === date)
+            const tagged = items.filter((a) => a.url && a.topic)
+            const tags = [...new Set(tagged.map((a) => topicOf(db, a).name))]
+            return (
+              <FolderRow key={date} title={date + (date === dayKey() ? ' · 今天' : '')} initial={!i}>
+                {items.filter((a) => !tagged.includes(a)).map(file)}
+                {tags.map((t) => (
+                  <FolderRow key={t} title={t} initial>
+                    {tagged.filter((a) => topicOf(db, a).name === t).map(file)}
+                  </FolderRow>
+                ))}
               </FolderRow>
-            ))}
-          </FolderRow>
-        )
-      })}
+            )
+          })}
+        </>
+      )}
     </>
   )
 }
@@ -1374,6 +1405,7 @@ function Writer({ ctx, draft }) {
           value=""
           onChange={(e) => {
             const a =
+              db.copies.find((a) => a.id === e.target.value) ||
               db.archive.find((a) => a.id === e.target.value) ||
               db.digests.flatMap((d) => d.articles).find((a) => a.id === e.target.value)
             patch({ body: doc.body + '\n\n> ' + a.summary + '\n\n[' + a.title + '](' + a.url + ')\n\n' })
@@ -1382,6 +1414,15 @@ function Writer({ ctx, draft }) {
           <option value="" disabled>
             插入引用…
           </option>
+          {!!db.copies.length && (
+            <optgroup label="个人空间">
+              {db.copies.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {folderPath(db.folders, a.folderId)} · {a.title}
+                </option>
+              ))}
+            </optgroup>
+          )}
           {[...db.archive, ...db.digests.flatMap((d) => d.articles).filter((a) => !saved(db, a))].map(
             (a) => (
               <option key={a.id} value={a.id}>
@@ -1521,7 +1562,8 @@ function SettingsPage({ ctx }) {
         <h2>数据与迁移</h2>
         <p>{db.dir}/daybook.json</p>
         <p>
-          备份包含任务、清单、专题、简报、稿件、文章存档和本地图片。自定义脚本需另行复制 parsers 目录。
+          备份包含任务、清单、专题、简报、稿件、两个空间的文章、个人文件夹和本地图片。自定义脚本需另行复制
+          parsers 目录。
         </p>
         <div className="line">
           <Btn
@@ -1590,6 +1632,37 @@ function Chooser({ ctx, what }) {
             ]),
           ...(search
             ? [
+                ...db.folders
+                  .filter((f) => match(f.name))
+                  .map((f) => [
+                    f.name,
+                    '个人文件夹',
+                    () => {
+                      go('library')
+                      ctx.navigate(f.id)
+                    },
+                  ]),
+                ...db.copies
+                  .filter((a) =>
+                    match(
+                      a.title,
+                      a.account,
+                      a.task,
+                      a.summary,
+                      a.body,
+                      a.ai,
+                      folderPath(db.folders, a.folderId)
+                    )
+                  )
+                  .map((a) => [
+                    a.title,
+                    folderPath(db.folders, a.folderId),
+                    () => {
+                      go('library')
+                      ctx.navigate(a.folderId)
+                      open(a, true)
+                    },
+                  ]),
                 ...db.drafts
                   .filter((d) => match(d.name, d.body))
                   .map((d) => [d.name, '稿件', () => write(null, d)]),
@@ -1643,6 +1716,7 @@ function Chooser({ ctx, what }) {
 function App() {
   const [db, setDB] = useState(),
     [page, setPage] = useState('home'),
+    [space, setSpace] = useState(null),
     [topic, setTopic] = useState(),
     [selection, setSelection] = useState({ date: dayKey() }),
     [collapsed, collapse] = useState(window.innerWidth <= 800)
@@ -1732,7 +1806,12 @@ function App() {
         await refresh()
       return answer
     } catch (e) {
-      if (data.op === 'translate' || data.op.startsWith('wechat-')) throw e
+      if (
+        Object.hasOwn(spaceTitles, data.op) ||
+        data.op === 'translate' ||
+        data.op.startsWith('wechat-')
+      )
+        throw e
       toast(e.message)
     }
   }
@@ -1779,6 +1858,11 @@ function App() {
     work((w) => w.filter((x) => x !== a.id))
   }
   const ctx = {
+    location: space && !db.folders.some((f) => f.id === space) ? '' : space,
+    navigate(id) {
+      setSpace(id)
+      if (scroll.current) scroll.current.scrollTop = 0
+    },
     db,
     modal,
     close,
@@ -1898,6 +1982,10 @@ function App() {
       {popup &&
         (typeof popup === 'string' ? (
           <Chooser ctx={ctx} what={popup} />
+        ) : popup.space ? (
+          <Modal title={spaceTitles[popup.space]} close={close}>
+            <SpaceForm ctx={ctx} config={popup} />
+          </Modal>
         ) : popup.filename ? (
           <Modal title="恢复备份" close={close}>
             <p>

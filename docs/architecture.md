@@ -201,7 +201,11 @@ JSON 备份按引用收集图片并以 Base64 存入 `media` 字段。导入时�
 | `runs` | `table + target` 指向清单或任务，`logs` 保存进度及错误，`digest` 指向结果。 |
 | `digests` | `runId` 关联运行，`listId` 保存触发目标 ID，单任务简报中它也是任务 ID。`articles[]` 内嵌当时的文章信息。 |
 | `archive` | 正文快照按 URL 去重，日期取首次存档日，保留当时的专题信息。 |
+| `folders` | 个人空间目录树。通过 `parentId` 指向上级，空串表示根目录。重命名保留 ID。 |
+| `copies` | 文章快照。独立 ID，`folderId` 表示位置，`sourceId` 记录系统存档 ID，`copiedOn` 记录复制日期。 |
 | `drafts` | 保存 Markdown、标题和更新时间。`date` 使用最后一次保存的本地日期。 |
+
+[个人空间](../src/personal.mjs)校验父目录、循环引用、同级名称，以及每个目录内的来源 ID 唯一性。旧版数据缺少的表在加载时补为空数组。复制时深拷贝文章内容，图片通过摘要共享，备份收集两个空间的图片引用并去重。读取、AI 总结、导出和修复按副本 ID 定位。删除目录时核对目录和副本数量，确认后只移除指定子树。
 
 工作区在内存中维护状态。每次保存先将完整 JSON 同步写到同目录 `daybook.json.tmp`，再通过重命名替换正式文件。此设计方便迁移，但没有跨进程锁、增量写入或事务日志。不同端口的服务也不能同时写同一个数据目录。
 
@@ -231,6 +235,8 @@ JSON 备份按引用收集图片并以 Base64 存入 `media` 字段。导入时�
 | 操作 | 主要入参 | 效果 |
 | --- | --- | --- |
 | `edit` / `delete` | `table, row`，专题可附 `members` | 修改任务、专题、清单或稿件。 |
+| `folder-create` / `folder-rename` / `folder-delete` | 名称、上级 ID，或目标 ID 与确认数量 | 在个人空间新增、重命名或删除目录树。 |
+| `article-copy` / `copy-move` / `copy-remove` | 文章来源或副本 ID，目标 `row.folderId`，可选 `row.newName` | 从系统空间复制、移动或删除个人副本。可同时新建目标目录。 |
 | `run` | `table, id` | 异步启动目标。 |
 | `read` / `content` / `summary` / `archive` | 文章 `id` | 标为已读、取正文、生成侧栏总结、保存快照。 |
 | `repair` / `markdown` | 存档 `id` | 补全旧版图文或重试图片，导出含内嵌图片的 Markdown 正文。 |
@@ -245,7 +251,7 @@ JSON 备份按引用收集图片并以 Base64 存入 `media` 字段。导入时�
 
 ## 7. 验证和运维
 
-- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[图文存档测试](../test/archive.test.mjs)、[公众号测试](../test/wechat.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
+- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[个人空间测试](../test/personal.test.mjs)、[图文存档测试](../test/archive.test.mjs)、[公众号测试](../test/wechat.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
 - `npm run doctor` 检查本机构建、缓存、存储、脚本、签名和 Git 隔离。运行服务后执行 `npm run doctor -- --live` 追加网络和远端只读检查。实现见 [scripts/doctor.mjs](../scripts/doctor.mjs)。
 - `npm run mac` 重新生成桌面应用。本地启动日志在 `bin/startup.log`，最近一次宿主状态在 `bin/desktop-status.json`。这两个文件不进入版本库。
 - `DAYBOOK_DATA` 控制数据目录，`CLAUDE_BIN` 指定 CLI，`RSSHUB_URL` 配置作者订阅实例。桌面版固定使用 4317 端口。自定义服务环境时可先在终端启动服务，再打开桌面版复用。
