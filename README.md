@@ -1,5 +1,7 @@
 # 拾页 · Daybook
 
+[产品官网](https://jtyjty99999.github.io/daybook/) · [安装指南](https://jtyjty99999.github.io/daybook/#install) · [使用手册](docs/user-guide.md)
+
 本地阅读和写作工作台，使用本机 Claude Code 生成摘要、简报和写作建议。macOS 版用独立的 WebKit 窗口显示原始网页，也可以在浏览器里打开同一个本地工作台。
 
 ## 文档
