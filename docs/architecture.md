@@ -97,7 +97,7 @@ sequenceDiagram
 
 | 最终状态 | 判定与输出 |
 | --- | --- |
-| `done` | 有文章且无任务级错误日志。具体来源的部分候选链接仍可能被丢弃。 |
+| `done` | 无任务级错误日志。公众号搜索成功但没有匹配项也记为完成。具体来源的部分候选链接仍可能被丢弃。 |
 | `partial` | 有文章，但至少一次来源、批量摘要或要点生成报错。保留可用内容。 |
 | `failed` | 未取得文章或执行出现未处理异常。正常处理完但零结果的清单保留空简报和原因，零结果的独立任务仅保留运行记录。 |
 | `interrupted` | 上次服务结束前未完成。用户可在运行记录中重新运行仍存在的目标。 |
@@ -132,6 +132,14 @@ export default function parse({ $, limit }) {
 
 脚本与服务在同一 Node.js 进程执行，具有本机用户权限。只安装可信代码。修改后重启服务。备份引用了缺失的脚本时，校验会拒绝加载，需先迁移脚本。
 
+### 微信公众号
+
+[微信适配器](../src/wechat.mjs)从 [Wechat2RSS 公开目录](https://wechat2rss.xlab.app/list/all.html)读取账号，限制订阅源为该域名下的正式 XML 地址。任务类型为 `wechat`，保存 `accounts[]`、`query` 和 `limit`，主来源地址与首个账号一致。预览与定时任务共享相同的搜索逻辑。目录缓存 6 小时，订阅内容缓存 10 分钟，最多保留 16 项。并发请求共用同一个 Promise，失败后移除缓存。
+
+每次依次读取 1–6 个订阅源，每源检查前 50 个候选。解析 `content:encoded` 或 `content` 的文本，排除脚本、表单和媒体元素。关键词在本机按空格拆分并全部匹配。按微信文章链接去重，按发布时间降序保留 1–10 篇。多个来源中部分失败会记录警告。没有命中时跳过摘要。每条简报文章记录 `account`、`published` 与 `wechatText`，供重启后阅读、备份和存档。
+
+单篇导入限制为微信文章链接，去除分享参数。服务从 `#activity-name`、`#js_name` 和 `#js_content` 提取内容，拒绝验证页。Mac 版还可经 [WechatCapture.swift](../WechatCapture.swift) 打开临时 WebKit 窗口。此窗口不共享登录态，不注册工作台消息桥，主页面限微信文章域名。用户点击提取后，隔离脚本读取当前文章的标题、账号和可见正文。用户确认后才写入资料库。此流程无需桌面辅助功能权限。
+
 ### X 话题热门
 
 `twitter` 用于作者订阅，主页转换为 RSSHub 的用户路由。`x-topic` 单独调用 [X 近期搜索接口](https://docs.x.com/x-api/posts/search-recent-posts)。前者不提供按话题互动数排名，后者不依赖 RSSHub。
@@ -148,7 +156,7 @@ export default function parse({ $, limit }) {
 
 ### 文章与存档
 
-工作区将正文暂存在最多 100 项的内存 Map 中。普通简报保存文章元数据与摘要，来源摘录和 X 帖子文本是例外。读取正文时依次考虑已存档的同 URL 正文、帖子文本、完整缓存、作者订阅摘录，再尝试重新下载。下载失败时仍可使用已有摘录。
+工作区将正文暂存在最多 100 项的内存 Map 中。普通简报保存文章元数据与摘要，微信正文、来源摘录和 X 帖子文本是例外。读取正文时依次考虑已存档的同 URL 正文、微信正文、帖子文本、完整缓存、作者订阅摘录，再尝试重新下载。下载失败时仍可使用已有摘录。
 
 点击存档后按 URL 去重，写入当日日期和正文。按日期和专题划分的目录仅由客户端渲染。网页内容可能在首次阅读和重新抓取之间变更。需要可重复查阅时应尽早存档。
 
@@ -220,13 +228,15 @@ export default function parse({ $, limit }) {
 | `translate` | `texts, language` | 返回同序译文数组，不改变文章。 |
 | `write` | `prompt, text` | 返回写作建议。 |
 | `import` | `backup` | 完整恢复工作区。 |
+| `wechat-directory` / `wechat-search` | 目录无需参数，搜索使用 `row.accounts, row.query, row.limit` | 返回账号列表或匹配文章和来源警告，预览不落盘。 |
+| `wechat-fetch` / `wechat-save` | `row.url`，保存时附标题、正文、账号和专题 | 提取微信单篇文本，或按链接去重存档。 |
 | `x-token` | `token` | 保存本地令牌，空串清除文件内容。环境变量优先时拒绝从界面覆盖。 |
 
 服务校验 Host 与请求携带的 Origin，写入操作还要求自定义请求头。界面用 DOMPurify 清洗 Markdown 渲染结果。当前没有多用户鉴权，任何有本机访问权限的进程都可能读取工作区。请勿将服务直接暴露在公网。
 
 ## 7. 验证和运维
 
-- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
+- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[公众号测试](../test/wechat.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
 - `npm run doctor` 检查本机构建、缓存、存储、脚本、签名和 Git 隔离。运行服务后执行 `npm run doctor -- --live` 追加网络和远端只读检查。实现见 [scripts/doctor.mjs](../scripts/doctor.mjs)。
 - `npm run mac` 重新生成桌面应用。本地启动日志在 `bin/startup.log`，最近一次宿主状态在 `bin/desktop-status.json`。这两个文件不进入版本库。
 - `DAYBOOK_DATA` 控制数据目录，`CLAUDE_BIN` 指定 CLI，`RSSHUB_URL` 配置作者订阅实例。桌面版固定使用 4317 端口。自定义服务环境时可先在终端启动服务，再打开桌面版复用。

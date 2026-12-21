@@ -60,6 +60,7 @@ final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWith
     var appView: WKWebView!
     var article: WKWebView?
     var articleURL: URL?
+    var capture: WechatCapture?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -79,6 +80,7 @@ final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWith
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name:"reader")
         config.userContentController.addScriptMessageHandler(self, contentWorld:.page, name:"translation")
+        config.userContentController.addScriptMessageHandler(self, contentWorld:.page, name:"wechat")
         appView = WKWebView(frame:window.contentView!.bounds, configuration:config)
         appView.autoresizingMask = [.width,.height]
         appView.navigationDelegate = self
@@ -95,6 +97,17 @@ final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWith
     // Call only the bundled text-node helper, never page-provided JavaScript.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
+        if message.name == "wechat" {
+            guard message.frameInfo.isMainFrame, message.webView === appView, capture == nil,
+                  let input = message.body as? [String:Any], let address = input["url"] as? String,
+                  let url = URL(string:address), WechatCapture.isArticle(url)
+            else { replyHandler(nil, "请检查微信文章链接或关闭已有窗口"); return }
+            capture = WechatCapture(parent:window,url:url) { [weak self] value, error in
+                self?.capture = nil
+                replyHandler(value,error)
+            }
+            return
+        }
         guard message.name == "translation", message.frameInfo.isMainFrame, message.webView === appView,
               let article = self.article,
               let input = message.body as? [String:Any],

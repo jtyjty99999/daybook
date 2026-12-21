@@ -20,7 +20,8 @@ cat > "$dest/Info.plist" <<'PLIST'
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
 </dict></plist>
 PLIST
-swiftc -module-cache-path "$PWD/bin/module-cache" Desktop.swift -o "$dest/MacOS/Daybook"
+cp Desktop.swift bin/main.swift
+swiftc -module-cache-path "$PWD/bin/module-cache" bin/main.swift WechatCapture.swift -o "$dest/MacOS/Daybook"
 swift -module-cache-path "$PWD/bin/module-cache" MacIcon.swift "$dest/Resources/Daybook.icns"
 sed 's/^export function/function/' src/page-text.mjs > "$dest/Resources/page-text.js"
 echo 'return pageText(document,command,ticket,values)' >> "$dest/Resources/page-text.js"

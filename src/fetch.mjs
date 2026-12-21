@@ -1,3 +1,4 @@
+import { wechatPage } from './wechat.mjs'
 import * as cheerio from 'cheerio'
 import { Readability } from '@mozilla/readability'
 import { parseHTML } from 'linkedom'
@@ -93,6 +94,7 @@ function plain(html) {
   return clean(cheerio.load(html || '').text())
 }
 export function extract({ html, url }, selector) {
+  if (new URL(url).hostname === 'mp.weixin.qq.com') return wechatPage({ html, url })
   const $ = cheerio.load(html)
   const title = clean(
     $('meta[property="og:title"]').attr('content') || $('h1').first().text() || $('title').text()
@@ -193,6 +195,7 @@ export async function collect(task, fetchPage = download) {
         title: clean(title || excerpt || url).slice(0, 200),
         body: String(body || excerpt).slice(0, 200000),
         partial: !body,
+        ...(item.account ? { account: item.account } : {}),
         taskId: task.id,
         task: task.name,
         topic: task.topic,

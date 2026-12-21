@@ -177,3 +177,34 @@ export function rankPosts(posts, limit) {
     )
     .slice(0, limit)
 }
+
+export const wechatDirectory = 'https://wechat2rss.xlab.app/list/all.html'
+export const wechatDefaults = [
+  ['机器之心', '51e92aad2728acdd1fda7314be32b16639353001'],
+  ['量子位', '7131b577c61365cb47e81000738c10d872685908'],
+  ['腾讯技术工程', '9685937b45fe9c7a526dbc32e4f24ba879a65b9a'],
+].map(([name, id]) => ({ name, url: 'https://wechat2rss.xlab.app/feed/' + id + '.xml' }))
+
+export function wechatArticleURL(raw) {
+  const url = new URL(raw)
+  if (
+    url.origin !== 'https://mp.weixin.qq.com' ||
+    url.username ||
+    url.password ||
+    !(
+      /^\/s\/[\w-]+\/?$/.test(url.pathname) ||
+      (url.pathname === '/s' && url.searchParams.get('__biz') && url.searchParams.get('mid'))
+    )
+  )
+    throw Error('请粘贴 https://mp.weixin.qq.com/s 开头的微信文章链接')
+  url.hash = ''
+  // Only retain article identifiers, never share parameters or session tokens.
+  if (url.pathname === '/s') {
+    const keep = new URLSearchParams()
+    for (const key of ['__biz', 'mid', 'idx', 'sn']) {
+      if (url.searchParams.has(key)) keep.set(key, url.searchParams.get(key))
+    }
+    url.search = keep.toString()
+  } else url.search = ''
+  return url.href
+}

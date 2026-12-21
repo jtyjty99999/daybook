@@ -1,9 +1,10 @@
+import { checkSearch, wechatPage, wechatService } from './wechat.mjs'
 import { translateBatch } from './translation.mjs'
 import { searchTopic, saveToken, xToken } from './x-topic.mjs'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, copyFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { dayKey, clock, matches, seed, topicURL } from './data.mjs'
+import { dayKey, clock, matches, seed, topicURL, wechatArticleURL } from './data.mjs'
 import { collect, download, extract, web, parsers, staticPage } from './fetch.mjs'
 import { ask, summarize } from './agent.mjs'
 
@@ -33,7 +34,7 @@ export function validate(state) {
       if (key === 'tasks') {
         web(r.url)
         ensure(
-          ['auto', 'page', 'feed', 'links', 'twitter', 'x-topic', ...parsers].includes(r.kind),
+          ['auto', 'page', 'feed', 'links', 'twitter', 'x-topic', 'wechat', ...parsers].includes(r.kind),
           '解析器不可用，请先迁移 parsers 目录'
         )
         ensure(
@@ -45,6 +46,10 @@ export function validate(state) {
             r.limit <= 10,
           '每次抓取 1 到 10 篇'
         )
+        if (r.kind === 'wechat') {
+          checkSearch(r)
+          ensure(r.url === r.accounts[0].url, '微信订阅地址不一致')
+        }
         if (r.kind === 'x-topic') {
           ensure(
             str(r.query) && r.query.trim() && r.query.length <= 400 && [24, 72, 168].includes(r.hours),
@@ -83,6 +88,12 @@ export function validate(state) {
             validId(a.id) && str(a.url) && str(a.title) && str(a.summary) && str(a.task) && str(a.topic),
             '文章格式错误'
           )
+          ensure(
+            (a.wechatText === undefined || str(a.wechatText)) &&
+              (a.account === undefined || str(a.account)) &&
+              (a.published === undefined || Number.isFinite(a.published)),
+            '无效的微信公众号文章'
+          )
           ensure(a.postText === undefined || str(a.postText), '无效的帖子内容')
           ensure(a.interactions === undefined || Number.isFinite(a.interactions), '无效的互动数')
           web(a.url)
@@ -97,6 +108,8 @@ export function workspace(dir, services = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = join(dir, 'daybook.json')
   const agent = services.agent || ask
+  const fetchPage = services.download || download
+  const wechat = wechatService(fetchPage)
   let db = existsSync(file) ? validate(JSON.parse(readFileSync(file, 'utf8'))) : seed()
   const busy = new Set()
   const cache = new Map()
@@ -194,21 +207,34 @@ export function workspace(dir, services = {}) {
       run.current = t.name
       save()
       try {
-        const batch =
-          t.kind === 'x-topic'
-            ? await searchTopic(t, xToken(dir), services.xRequest)
-            : await (services.collect || collect)(t)
-        let warning = ''
+        let batch,
+          warning = ''
+        if (t.kind === 'wechat') {
+          ;({ batch, warning } = await wechat.run(t))
+          if (!batch.length) {
+            run.logs.push({
+              name: t.name,
+              message: '所选公众号近期没有匹配的文章' + (warning ? ' · ' + warning : ''),
+              error: !!warning,
+            })
+            continue
+          }
+        } else
+          batch =
+            t.kind === 'x-topic'
+              ? await searchTopic(t, xToken(dir), services.xRequest)
+              : await (services.collect || collect)(t)
         try {
           await summarize(batch, t.prompt, agent)
         } catch (e) {
-          warning = e.message + '，已保留原文摘录'
+          warning = [warning, e.message + '，已保留原文摘录'].filter(Boolean).join(' · ')
           for (const a of batch) a.summary = a.body.slice(0, 150) + '…'
         }
         for (const a of batch) {
           remember(a.id, a.body)
           const { body, ...meta } = a
           if (a.partial) meta.excerpt = body
+          if (t.kind === 'wechat') meta.wechatText = body
           meta.topicName = db.topics.find((t) => t.id === a.topic)?.name || ''
           articles.push(meta)
         }
@@ -241,7 +267,7 @@ export function workspace(dir, services = {}) {
         run.logs.push({ name: '今日要点', message: e.message + '，改用摘要摘录', error: true })
       }
     }
-    run.status = !articles.length ? 'failed' : run.logs.some((l) => l.error) ? 'partial' : 'done'
+    run.status = run.logs.some((l) => l.error) ? (articles.length ? 'partial' : 'failed') : 'done'
     if (articles.length || run.table === 'lists') {
       run.digest = randomUUID()
       db.digests.unshift({
@@ -251,7 +277,11 @@ export function workspace(dir, services = {}) {
         time: run.time,
         listId: run.target,
         articles,
-        lead: lead || '本次没有抓到可阅读的文章，请查看运行记录。',
+        lead:
+          lead ||
+          (!articles.length && run.status === 'done'
+            ? '所选公众号近期没有匹配的文章。'
+            : '本次没有抓到可阅读的文章，请查看运行记录。'),
         runId: run.id,
       })
     }
@@ -283,6 +313,7 @@ export function workspace(dir, services = {}) {
   async function content(a) {
     const saved = db.archive.find((b) => b.url === a.url)
     if (saved) return saved.body
+    if (a.wechatText) return a.wechatText
     if (a.postText) return a.postText
     if (cache.has(a.id) && !a.partial) return cache.get(a.id)
     if (a.partial && a.excerpt && db.tasks.find((t) => t.id === a.taskId)?.kind === 'twitter')
@@ -301,6 +332,43 @@ export function workspace(dir, services = {}) {
     }
   }
   async function action({ op, table, row, id, prompt, text, backup, members, token, texts, language }) {
+    if (op === 'wechat-directory') return wechat.accounts()
+    if (op === 'wechat-search') return wechat.search(row)
+    if (op === 'wechat-fetch') {
+      const url = wechatArticleURL(row.url)
+      return wechatPage(await fetchPage(url))
+    }
+    if (op === 'wechat-save') {
+      const url = wechatArticleURL(row.url)
+      const saved = db.archive.find((a) => a.url === url)
+      if (saved) return { existing: true, id: saved.id }
+      ensure(
+        str(row.title) &&
+          row.title.trim() &&
+          row.title.length <= 300 &&
+          str(row.body) &&
+          row.body.trim() &&
+          row.body.length <= 200000,
+        '请填写标题和正文，正文限 20 万字'
+      )
+      const topic = row.topic ? find('topics', row.topic) : null
+      const id = randomUUID()
+      db.archive.unshift({
+        id,
+        url,
+        title: row.title.trim(),
+        body: row.body.trim(),
+        account: str(row.account) ? row.account.trim().slice(0, 100) : '',
+        published: Number.isFinite(row.published) ? row.published : 0,
+        task: '微信公众号',
+        summary: row.body.trim().slice(0, 150),
+        date: dayKey(),
+        topic: topic?.id || '',
+        topicName: topic?.name || '',
+      })
+      save()
+      return { id }
+    }
     if (op === 'translate') return translateBatch(texts, language, agent)
     if (op === 'x-token') return saveToken(dir, token)
     if (op === 'edit' || op === 'delete') return edit(table, row, op === 'delete', members)
@@ -344,8 +412,9 @@ export function workspace(dir, services = {}) {
     if (op === 'archive') {
       const body = await content(a)
       if (!db.archive.some((b) => b.url === a.url)) {
+        const { wechatText, ...meta } = a
         db.archive.unshift({
-          ...a,
+          ...meta,
           body,
           date: dayKey(),
           topicName: a.topicName || db.topics.find((t) => t.id === a.topic)?.name || '',

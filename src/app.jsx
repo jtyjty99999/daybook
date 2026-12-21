@@ -1,8 +1,10 @@
+import { WechatFields, WechatImport } from './wechat.jsx'
 import { useReaderTranslation } from './reader-translation.jsx'
 import React, { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Newspaper,
+  MessagesSquare,
   ListChecks,
   Rss,
   Library,
@@ -50,7 +52,16 @@ import {
 } from 'lucide-react'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { dayKey, matches, colors, harnessTask, topicURL, popularity, rankPosts } from './data.mjs'
+import {
+  dayKey,
+  matches,
+  colors,
+  harnessTask,
+  topicURL,
+  popularity,
+  rankPosts,
+  wechatDefaults,
+} from './data.mjs'
 
 const nav = {
   home: [Newspaper, '每日简报'],
@@ -72,6 +83,7 @@ const kinds = {
   links: '列表链接 · CSS',
   twitter: 'X / Twitter',
   'x-topic': 'X 话题热门',
+  wechat: '微信公众号',
 }
 const statuses = {
   done: '已完成',
@@ -114,6 +126,12 @@ const download = (name, body, type = 'text/markdown') => {
 }
 function Mark({ a }) {
   const host = source(a)
+  if (host === 'mp.weixin.qq.com')
+    return (
+      <b className="mark wx-mark">
+        <MessagesSquare size={14} />
+      </b>
+    )
   if (host.includes('anthropic')) return <b className="mark anthropic">AⅠ</b>
   if (host.includes('openai'))
     return (
@@ -219,7 +237,8 @@ function Source({ a }) {
   return (
     <span className="line source">
       <Mark a={a} />
-      {a.task || source(a)}
+      {a.account || a.task || source(a)}
+      {!!a.published && ' · ' + new Date(a.published).toLocaleDateString('zh-CN')}
     </span>
   )
 }
@@ -505,9 +524,28 @@ function Manager({ table, ctx }) {
         }
       >
         {task && (
-          <Btn i={Hash} onClick={() => modal({ table, defaults: { ...harnessTask } })}>
-            harness 示例
-          </Btn>
+          <>
+            <Btn
+              i={MessagesSquare}
+              onClick={() =>
+                modal({
+                  table,
+                  defaults: {
+                    kind: 'wechat',
+                    accounts: wechatDefaults,
+                    query: '',
+                    name: '微信早读',
+                    topic: filter,
+                  },
+                })
+              }
+            >
+              微信公众号
+            </Btn>
+            <Btn i={Hash} onClick={() => modal({ table, defaults: { ...harnessTask } })}>
+              harness 示例
+            </Btn>
+          </>
         )}
         <Btn kind="primary" i={Plus} onClick={() => modal({ table })}>
           新建{task ? '任务' : '清单'}
@@ -554,7 +592,13 @@ function Manager({ table, ctx }) {
             {task ? (
               <p className="ellipsis">
                 {kinds[r.kind] || r.kind}　·　
-                {r.kind === 'x-topic' ? (
+                {r.kind === 'wechat' ? (
+                  r.accounts.map((a) => a.name).join('、') +
+                  (r.query ? ' · ' + r.query : '') +
+                  ' · 最多 ' +
+                  r.limit +
+                  ' 篇'
+                ) : r.kind === 'x-topic' ? (
                   <>
                     {r.query} · 近 {r.hours} 小时 · 前 {r.limit} 条 ·{' '}
                     {db.xReady ? '已配置 API' : '请在设置配置 X API'}　
@@ -667,6 +711,7 @@ function TopicFields({ r, put, ready }) {
 function Form({ config, ctx }) {
   const { table, row, defaults, remove } = config
   const { db, close, act, go } = ctx
+  const [single, importOne] = useState(false)
   const [members, assign] = useState(db.tasks.filter((t) => row && t.topic === row.id).map((t) => t.id))
   const [r, set] = useState(
     row || {
@@ -691,7 +736,9 @@ function Form({ config, ctx }) {
         op: remove ? 'delete' : 'edit',
         table,
         row:
-          r.kind === 'x-topic'
+          r.kind === 'wechat'
+            ? { ...r, name: r.name.trim(), query: r.query.trim(), url: r.accounts[0]?.url || '' }
+            : r.kind === 'x-topic'
             ? { ...r, name: r.name.trim(), query: r.query.trim(), url: topicURL(r.query) }
             : { ...r, name: r.name.trim() },
         members: table === 'topics' ? members : undefined,
@@ -703,8 +750,19 @@ function Form({ config, ctx }) {
     }
   }
   return (
-    <Modal title={title} close={close}>
-      <form onSubmit={submit}>
+    <Modal title={r.kind === 'wechat' && !row ? '微信公众号' : title} close={close}>
+      {r.kind === 'wechat' && !row && (
+        <div className="seg wx-tabs">
+          <Btn className={!single ? 'selected' : ''} onClick={() => importOne(false)}>
+            搜索与订阅
+          </Btn>
+          <Btn className={single ? 'selected' : ''} onClick={() => importOne(true)}>
+            导入单篇
+          </Btn>
+        </div>
+      )}
+      {single && <WechatImport ctx={ctx} topic={r.topic} />}
+      <form hidden={single} onSubmit={submit}>
         {remove ? (
           <p>
             确定删除「{r.name}」？{table === 'topics' ? '任务会移至未分类。' : ''}
@@ -768,7 +826,9 @@ function Form({ config, ctx }) {
             )}
             {table === 'tasks' && (
               <>
-                {r.kind === 'x-topic' ? (
+                {r.kind === 'wechat' ? (
+                  <WechatFields ctx={ctx} r={r} put={put} />
+                ) : r.kind === 'x-topic' ? (
                   <TopicFields r={r} put={put} ready={db.xReady} />
                 ) : (
                   <Field
@@ -789,12 +849,15 @@ function Form({ config, ctx }) {
                       onChange={(e) => {
                         const kind = e.target.value
                         const next = { ...r, kind, selector: '' }
-                        if (kind === 'x-topic') Object.assign(next, { query: '', hours: 24, url: '' })
-                        if (r.kind === 'x-topic') {
+                        if (['x-topic', 'wechat'].includes(r.kind)) {
                           delete next.query
                           delete next.hours
+                          delete next.accounts
                           next.url = ''
                         }
+                        if (kind === 'x-topic') Object.assign(next, { query: '', hours: 24, url: '' })
+                        if (kind === 'wechat')
+                          Object.assign(next, { accounts: wechatDefaults, query: '', url: '' })
                         set(next)
                       }}
                     >
@@ -895,7 +958,11 @@ function Form({ config, ctx }) {
         )}
         <div className="line submit">
           <Btn onClick={close}>取消</Btn>
-          <Btn type="submit" kind={remove ? 'danger' : 'primary'}>
+          <Btn
+            type="submit"
+            disabled={!remove && r.kind === 'wechat' && !r.accounts.length}
+            kind={remove ? 'danger' : 'primary'}
+          >
             {remove ? '确认删除' : '保存'}
           </Btn>
         </div>
@@ -1489,7 +1556,9 @@ function Chooser({ ctx, what }) {
                   .filter((d) => match(d.name, d.body))
                   .map((d) => [d.name, '稿件', () => write(null, d)]),
                 ...[...db.archive, ...db.digests.flatMap((d) => d.articles).filter((a) => !saved(db, a))]
-                  .filter((a) => match(a.title, a.task, a.summary, a.body, a.ai))
+                  .filter((a) =>
+                    match(a.title, a.task, a.summary, a.body, a.ai, a.account, a.wechatText)
+                  )
                   .map((a) => [a.title, a.date ? '存档' : a.task, () => open(a, !!a.date)]),
               ]
             : []),
@@ -1611,10 +1680,15 @@ function App() {
       })
       const answer = await res.json()
       if (!res.ok) throw Error(answer.error)
-      if (!['content', 'write', 'translate'].includes(data.op)) await refresh()
+      if (
+        !['content', 'write', 'translate', 'wechat-search', 'wechat-directory', 'wechat-fetch'].includes(
+          data.op
+        )
+      )
+        await refresh()
       return answer
     } catch (e) {
-      if (data.op === 'translate') throw e
+      if (data.op === 'translate' || data.op.startsWith('wechat-')) throw e
       toast(e.message)
     }
   }
