@@ -49,7 +49,7 @@ import {
 } from 'lucide-react'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { dayKey, matches, colors } from './data.mjs'
+import { dayKey, matches, colors, harnessTask, topicURL, popularity, rankPosts } from './data.mjs'
 
 const nav = {
   home: [Newspaper, '每日简报'],
@@ -70,6 +70,7 @@ const kinds = {
   page: '单篇网页',
   links: '列表链接 · CSS',
   twitter: 'X / Twitter',
+  'x-topic': 'X 话题热门',
 }
 const statuses = {
   done: '已完成',
@@ -446,6 +447,12 @@ function Digest({ ctx, topic }) {
                             {!compact && <p>{a.summary}</p>}
                             <div className="line from">
                               <Source a={a} />
+                              {a.interactions != null && (
+                                <>
+                                  <i />
+                                  {a.interactions} 次互动
+                                </>
+                              )}
                               {topic && (
                                 <>
                                   <i />
@@ -496,6 +503,11 @@ function Manager({ table, ctx }) {
             : '选择专题和任务，按本机时间每日生成简报。'
         }
       >
+        {task && (
+          <Btn i={Hash} onClick={() => modal({ table, defaults: { ...harnessTask } })}>
+            harness 示例
+          </Btn>
+        )}
         <Btn kind="primary" i={Plus} onClick={() => modal({ table })}>
           新建{task ? '任务' : '清单'}
         </Btn>
@@ -540,7 +552,18 @@ function Manager({ table, ctx }) {
             </div>
             {task ? (
               <p className="ellipsis">
-                {kinds[r.kind] || r.kind}　·　{r.url}
+                {kinds[r.kind] || r.kind}　·　
+                {r.kind === 'x-topic' ? (
+                  <>
+                    {r.query} · 近 {r.hours} 小时 · 前 {r.limit} 条 ·{' '}
+                    {db.xReady ? '已配置 API' : '请在设置配置 X API'}　
+                    <a href={topicURL(r.query)} target="_blank" rel="noreferrer">
+                      在 X 查看 ↗
+                    </a>
+                  </>
+                ) : (
+                  r.url
+                )}
               </p>
             ) : (
               <div className="line chips">
@@ -593,6 +616,53 @@ function Field({ title, children, hint }) {
     </div>
   )
 }
+function TopicFields({ r, put, ready }) {
+  const samples = [
+    { id: '1', text: '示例 A', public_metrics: { like_count: 20, reply_count: 1 } },
+    { id: '2', text: '示例 B', public_metrics: { like_count: 16, retweet_count: 9 } },
+    { id: '3', text: '示例 C', public_metrics: { like_count: 4, quote_count: 3 } },
+  ]
+  return (
+    <>
+      <Field title="话题或关键词" hint="输入 #harness 搜索标签，输入 harness 搜索关键词。">
+        <input
+          placeholder="#harness"
+          maxLength={400}
+          required
+          value={r.query || ''}
+          onChange={(e) => put('query', e.target.value)}
+        />
+      </Field>
+      <Field title="时间范围">
+        <select value={r.hours || 24} onChange={(e) => put('hours', Number(e.target.value))}>
+          <option value={24}>近 24 小时</option>
+          <option value={72}>近 3 天</option>
+          <option value={168}>近 7 天</option>
+        </select>
+      </Field>
+      <div className="topicInfo">
+        在 X 返回的最多 20 条相关帖子中，按点赞、转发、回复、引用的总数取前 {r.limit || 1}{' '}
+        条。排除普通转推。
+        <div>
+          {ready ? '已配置 X API，运行可能消耗额度。' : '自动抓取需要在「设置」配置 X API。'}{' '}
+          {r.query?.trim() && (
+            <a href={topicURL(r.query)} target="_blank" rel="noreferrer">
+              在 X 查看 ↗
+            </a>
+          )}
+        </div>
+        <details>
+          <summary>试算排序 · 离线模拟</summary>
+          A 获 20 赞和 1 条回复，B 获 16 赞和 9 次转发，C 获 4 赞和 3 次引用。
+          <br />
+          {rankPosts(samples, r.limit || 1)
+            .map((p) => p.text + '（' + popularity(p) + '）')
+            .join(' → ')}
+        </details>
+      </div>
+    </>
+  )
+}
 function Form({ config, ctx }) {
   const { table, row, defaults, remove } = config
   const { db, close, act, go } = ctx
@@ -619,7 +689,10 @@ function Form({ config, ctx }) {
       await act({
         op: remove ? 'delete' : 'edit',
         table,
-        row: { ...r, name: r.name.trim() },
+        row:
+          r.kind === 'x-topic'
+            ? { ...r, name: r.name.trim(), query: r.query.trim(), url: topicURL(r.query) }
+            : { ...r, name: r.name.trim() },
         members: table === 'topics' ? members : undefined,
       })
     ) {
@@ -694,21 +767,35 @@ function Form({ config, ctx }) {
             )}
             {table === 'tasks' && (
               <>
-                <Field
-                  title="来源地址"
-                  hint={
-                    r.kind === 'twitter'
-                      ? 'X 主页通过 RSSHub 读取，也可以直接填写可用的订阅地址。'
-                      : null
-                  }
-                >
-                  <input type="url" placeholder="https://" required {...bind('url')} />
-                </Field>
+                {r.kind === 'x-topic' ? (
+                  <TopicFields r={r} put={put} ready={db.xReady} />
+                ) : (
+                  <Field
+                    title="来源地址"
+                    hint={
+                      r.kind === 'twitter'
+                        ? 'X 主页通过 RSSHub 读取，也可以直接填写可用的订阅地址。'
+                        : null
+                    }
+                  >
+                    <input type="url" placeholder="https://" required {...bind('url')} />
+                  </Field>
+                )}
                 <div className="grid">
                   <Field title="解析方式">
                     <select
                       value={r.kind}
-                      onChange={(e) => set({ ...r, kind: e.target.value, selector: '' })}
+                      onChange={(e) => {
+                        const kind = e.target.value
+                        const next = { ...r, kind, selector: '' }
+                        if (kind === 'x-topic') Object.assign(next, { query: '', hours: 24, url: '' })
+                        if (r.kind === 'x-topic') {
+                          delete next.query
+                          delete next.hours
+                          next.url = ''
+                        }
+                        set(next)
+                      }}
                     >
                       {[...new Set([...Object.keys(kinds), ...db.parsers])].map((k) => (
                         <option key={k} value={k}>
@@ -1269,6 +1356,38 @@ function Runs({ ctx }) {
     </>
   )
 }
+function XAccess({ ctx }) {
+  const [value, update] = useState('')
+  async function save(token) {
+    if (await ctx.act({ op: 'x-token', token })) {
+      update('')
+      ctx.toast(token ? 'X API 凭据已保存' : '本地凭据已清除')
+    }
+  }
+  return (
+    <div className="card">
+      <h2>X 话题热门 · {ctx.db.xReady ? '已配置' : '未配置'}</h2>
+      <p>
+        需要具备近期搜索权限的 X API Bearer Token。每次运行最多读取 20 条候选帖，可能产生 X API
+        费用。令牌以明文单独保存在本机数据目录，不随 JSON 备份导出。
+      </p>
+      <div className="line">
+        <input
+          aria-label="X API Bearer Token"
+          type="password"
+          autoComplete="off"
+          value={value}
+          onChange={(e) => update(e.target.value)}
+          placeholder="仅粘贴 Bearer Token，不含 Bearer 前缀"
+        />
+        <Btn disabled={!value.trim()} onClick={() => save(value)}>
+          保存令牌
+        </Btn>
+        {ctx.db.xReady && <Btn onClick={() => save('')}>清除令牌</Btn>}
+      </div>
+    </div>
+  )
+}
 function SettingsPage({ ctx }) {
   const { db, modal, toast } = ctx
   return (
@@ -1281,6 +1400,7 @@ function SettingsPage({ ctx }) {
           总结与辅写通过本机 Claude Code 调用已配置的模型服务，相关内容会发往该服务。网页解析在本地完成。
         </p>
       </div>
+      <XAccess ctx={ctx} />
       <div className="card">
         <h2>数据与迁移</h2>
         <p>{db.dir}/daybook.json</p>
@@ -1290,7 +1410,7 @@ function SettingsPage({ ctx }) {
             i={Download}
             kind="primary"
             onClick={() => {
-              const { versionInfo, dir, parsers, ...data } = db
+              const { versionInfo, dir, parsers, xReady, ...data } = db
               download(
                 'daybook-' + dayKey() + '.json',
                 JSON.stringify(data, null, 2),

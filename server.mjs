@@ -3,6 +3,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import { workspace } from './src/workspace.mjs'
+import { xToken } from './src/x-topic.mjs'
 import { version } from './src/agent.mjs'
 import { parsers } from './src/fetch.mjs'
 
@@ -48,7 +49,9 @@ const server = createServer(async (req, res) => {
       return res.end(JSON.stringify(store.db, null, 2))
     }
     if (req.url === '/state' && req.method === 'GET')
-      return res.end(JSON.stringify({ ...store.db, versionInfo: version || '', dir, parsers }))
+      return res.end(
+        JSON.stringify({ ...store.db, xReady: !!xToken(dir), versionInfo: version || '', dir, parsers })
+      )
     if (
       req.method !== 'POST' ||
       req.url !== '/action' ||

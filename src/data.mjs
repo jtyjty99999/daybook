@@ -125,3 +125,55 @@ export function seed() {
     ],
   }
 }
+
+// Shared by the form, the local example and the X collector.
+export function topicURL(query) {
+  return (
+    'https://x.com/search?q=' +
+    encodeURIComponent(query.trim() + ' -filter:retweets') +
+    '&src=typed_query'
+  )
+}
+export const harnessTask = {
+  name: 'X 热门 · #harness',
+  kind: 'x-topic',
+  query: '#harness',
+  url: topicURL('#harness'),
+  topic: '',
+  selector: '',
+  limit: 5,
+  hours: 24,
+  time: '08:30',
+  enabled: false,
+  prompt:
+    '用中文概括作者观点和证据，指出与 AI Agent、测试或开发工具的关系。若与软件无关，明确标注。不要补写原文没有的数据。',
+}
+export function popularity(post) {
+  const m = post.public_metrics || {}
+  return (
+    (m.like_count || 0) +
+    (m.retweet_count ?? m.repost_count ?? 0) +
+    (m.reply_count || 0) +
+    (m.quote_count || 0)
+  )
+}
+export function rankPosts(posts, limit) {
+  const unique = new Map()
+  for (const post of posts) {
+    if (
+      !/^\d+$/.test(post.id) ||
+      !post.text ||
+      !post.public_metrics ||
+      (post.referenced_tweets || post.referenced_posts)?.some((r) =>
+        ['retweeted', 'reposted'].includes(r.type)
+      )
+    )
+      continue
+    if (!unique.has(post.id)) unique.set(post.id, post)
+  }
+  return [...unique.values()]
+    .sort(
+      (a, b) => popularity(b) - popularity(a) || String(b.created_at).localeCompare(String(a.created_at))
+    )
+    .slice(0, limit)
+}

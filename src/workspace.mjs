@@ -1,7 +1,8 @@
+import { searchTopic, saveToken, xToken } from './x-topic.mjs'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, copyFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { dayKey, clock, matches, seed } from './data.mjs'
+import { dayKey, clock, matches, seed, topicURL } from './data.mjs'
 import { collect, download, extract, web, parsers } from './fetch.mjs'
 import { ask, summarize } from './agent.mjs'
 
@@ -31,7 +32,7 @@ export function validate(state) {
       if (key === 'tasks') {
         web(r.url)
         ensure(
-          ['auto', 'page', 'feed', 'links', 'twitter', ...parsers].includes(r.kind),
+          ['auto', 'page', 'feed', 'links', 'twitter', 'x-topic', ...parsers].includes(r.kind),
           '解析器不可用，请先迁移 parsers 目录'
         )
         ensure(
@@ -43,6 +44,13 @@ export function validate(state) {
             r.limit <= 10,
           '每次抓取 1 到 10 篇'
         )
+        if (r.kind === 'x-topic') {
+          ensure(
+            str(r.query) && r.query.trim() && r.query.length <= 400 && [24, 72, 168].includes(r.hours),
+            '请检查 X 话题和时间范围'
+          )
+          ensure(r.url === topicURL(r.query), 'X 搜索链接与关键词不一致')
+        }
         if (r.kind === 'links') ensure(r.selector.trim(), '请填写列表链接选择器')
       }
       if (key === 'lists')
@@ -74,6 +82,8 @@ export function validate(state) {
             validId(a.id) && str(a.url) && str(a.title) && str(a.summary) && str(a.task) && str(a.topic),
             '文章格式错误'
           )
+          ensure(a.postText === undefined || str(a.postText), '无效的帖子内容')
+          ensure(a.interactions === undefined || Number.isFinite(a.interactions), '无效的互动数')
           web(a.url)
         }
       }
@@ -183,7 +193,10 @@ export function workspace(dir, services = {}) {
       run.current = t.name
       save()
       try {
-        const batch = await (services.collect || collect)(t)
+        const batch =
+          t.kind === 'x-topic'
+            ? await searchTopic(t, xToken(dir), services.xRequest)
+            : await (services.collect || collect)(t)
         let warning = ''
         try {
           await summarize(batch, t.prompt, agent)
@@ -269,6 +282,7 @@ export function workspace(dir, services = {}) {
   async function content(a) {
     const saved = db.archive.find((b) => b.url === a.url)
     if (saved) return saved.body
+    if (a.postText) return a.postText
     if (cache.has(a.id) && !a.partial) return cache.get(a.id)
     if (a.partial && a.excerpt && db.tasks.find((t) => t.id === a.taskId)?.kind === 'twitter')
       return a.excerpt
@@ -285,7 +299,8 @@ export function workspace(dir, services = {}) {
       throw e
     }
   }
-  async function action({ op, table, row, id, prompt, text, backup, members }) {
+  async function action({ op, table, row, id, prompt, text, backup, members, token }) {
+    if (op === 'x-token') return saveToken(dir, token)
     if (op === 'edit' || op === 'delete') return edit(table, row, op === 'delete', members)
     if (op === 'run') return start(table, id).run.id
     if (op === 'import') {

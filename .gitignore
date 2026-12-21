@@ -10,3 +10,4 @@ bin/
 *.bak
 *.log
 daybook-*.json
+x-bearer-token

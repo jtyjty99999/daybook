@@ -1174,3 +1174,25 @@ iframe {
     gap: 4px;
   }
 }
+.topicInfo {
+  color: #445c4c;
+  background: #f2f6ef;
+  border-radius: 9px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.8;
+  margin-bottom: 14px;
+}
+.topicInfo summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.topicInfo a,
+.card .ellipsis a {
+  text-decoration: underline;
+}
+@media (max-width: 900px) {
+  .heading {
+    flex-wrap: wrap;
+  }
+}
