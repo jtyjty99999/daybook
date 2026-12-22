@@ -4,6 +4,23 @@ export const clock = (d = new Date()) => d.toTimeString().slice(0, 5)
 export const matches = (list, task) => list.taskIds.includes(task.id) || list.topics.includes(task.topic)
 export const colors = ['#418264', '#587db5', '#c48541', '#9a72b2', '#bd6156', '#5496a1']
 
+// Keep parser-specific settings (including nested account lists) independent.
+export function taskCopy(source, tasks) {
+  const draft = structuredClone(source)
+  delete draft.id
+  draft.enabled = false
+  const names = new Set(tasks.map((t) => t.name))
+  for (let i = 1; ; i++) {
+    const suffix = i === 1 ? ' · 副本' : ' · 副本 ' + i
+    const base = source.name
+      .slice(0, 90 - suffix.length)
+      .replace(/[\uD800-\uDBFF]$/, '')
+      .trimEnd()
+    draft.name = base + suffix
+    if (!names.has(draft.name)) return draft
+  }
+}
+
 export function seed() {
   const date = dayKey()
   const topics = ['AI 与大模型', '开源项目', '工程实践'].map((name, i) => ({

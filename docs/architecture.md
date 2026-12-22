@@ -241,7 +241,7 @@ JSON 备份按引用收集图片并以 Base64 存入 `media` 字段。导入时�
 
 | 操作 | 主要入参 | 效果 |
 | --- | --- | --- |
-| `edit` / `delete` | `table, row`，专题可附 `members` | 修改任务、专题、清单或稿件。 |
+| `edit` / `delete` | `table, row`，专题可附 `members`，复制任务时附 `copyFrom` | 修改任务、专题、清单或稿件。副本不带原 ID，保存时分配新 ID。原任务中未改动的公众号可复用名称核验结果。 |
 | `folder-create` / `folder-rename` / `folder-delete` | 名称、上级 ID，或目标 ID 与确认数量 | 在个人空间新增、重命名或删除目录树。 |
 | `article-copy` / `copy-move` / `copy-remove` | 文章来源或副本 ID，目标 `row.folderId`，可选 `row.newName` | 从系统空间复制、移动或删除个人副本。可同时新建目标目录。 |
 | `run` | `table, id` | 异步启动目标。 |

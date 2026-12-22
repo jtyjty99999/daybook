@@ -388,7 +388,20 @@ export function workspace(dir, services = {}) {
   function archiveInfo(a) {
     return { partial: !!a.partial, ...media.stats(a.layout) }
   }
-  async function action({ op, table, row, id, prompt, text, backup, members, token, texts, language }) {
+  async function action({
+    op,
+    table,
+    row,
+    id,
+    prompt,
+    text,
+    backup,
+    members,
+    token,
+    texts,
+    language,
+    copyFrom,
+  }) {
     if (
       [
         'folder-create',
@@ -491,9 +504,15 @@ export function workspace(dir, services = {}) {
     }
     if (op === 'translate') return translateBatch(texts, language, agent)
     if (op === 'x-token') return saveToken(dir, token)
+    if (copyFrom) ensure(op === 'edit' && table === 'tasks' && !row.id, '复制任务必须创建新记录')
     if (op === 'edit' && table === 'tasks' && row.kind === 'wechat') {
       checkSearch(row)
-      const previous = row.id ? find('tasks', row.id) : null
+      // Reuse only the original task's unchanged, previously checked publishers.
+      const previous = row.id
+        ? find('tasks', row.id)
+        : copyFrom
+        ? db.tasks.find((t) => t.id === copyFrom)
+        : null
       for (const account of row.accounts) {
         if (account.mode !== 'name') continue
         if (

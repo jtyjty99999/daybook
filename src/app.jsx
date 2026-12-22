@@ -51,6 +51,7 @@ import {
   LoaderCircle,
   Trash2,
   Pencil,
+  Copy,
   ExternalLink,
   BookOpen,
   Feather,
@@ -68,6 +69,7 @@ import {
   matches,
   colors,
   harnessTask,
+  taskCopy,
   topicURL,
   popularity,
   rankPosts,
@@ -595,6 +597,15 @@ function Manager({ table, ctx }) {
               </div>
               <div className="line">
                 <Btn kind="ghost" title="编辑" i={Pencil} onClick={() => modal({ table, row: r })} />
+                {task && (
+                  <Btn
+                    kind="ghost"
+                    title="复制抓取任务"
+                    aria-label={'复制抓取任务 ' + r.name}
+                    i={Copy}
+                    onClick={() => modal({ table, copyFrom: r.id, defaults: taskCopy(r, db.tasks) })}
+                  />
+                )}
                 <Btn
                   kind="ghost"
                   i={Trash2}
@@ -723,7 +734,7 @@ function TopicFields({ r, put, ready }) {
   )
 }
 function Form({ config, ctx }) {
-  const { table, row, defaults, remove } = config
+  const { table, row, defaults, remove, copyFrom } = config
   const { db, close, act, go } = ctx
   const [single, importOne] = useState(false)
   const [members, assign] = useState(db.tasks.filter((t) => row && t.topic === row.id).map((t) => t.id))
@@ -743,35 +754,42 @@ function Form({ config, ctx }) {
   const put = (key, value) => set((v) => ({ ...v, [key]: value }))
   const bind = (k) => ({ value: r[k], onChange: (e) => put(k, e.target.value) })
   const toggle = (k, id) => put(k, r[k].includes(id) ? r[k].filter((x) => x !== id) : [...r[k], id])
-  const title = (remove ? '删除' : row ? '编辑' : '新建') + names[table]
+  const title = (remove ? '删除' : row ? '编辑' : copyFrom ? '复制' : '新建') + names[table]
+  const newWechat = r.kind === 'wechat' && !row && !copyFrom
+  const scheduledLists = copyFrom ? db.lists.filter((l) => l.enabled && l.topics.includes(r.topic)) : []
+  const [saving, setSaving] = useState(false)
   async function submit(e) {
     e.preventDefault()
+    if (saving) return
     let accounts = r.accounts
     if (r.kind === 'wechat' && !remove) {
       accounts = await verification.confirm()
       if (!accounts) return
     }
-    if (
-      await act({
-        op: remove ? 'delete' : 'edit',
-        table,
-        row:
-          r.kind === 'wechat'
-            ? { ...r, name: r.name.trim(), query: r.query.trim(), accounts, url: accounts[0]?.url || '' }
-            : r.kind === 'x-topic'
-            ? { ...r, name: r.name.trim(), query: r.query.trim(), url: topicURL(r.query) }
-            : { ...r, name: r.name.trim() },
-        members: table === 'topics' ? members : undefined,
-      })
-    ) {
+    setSaving(true)
+    const response = await act({
+      op: remove ? 'delete' : 'edit',
+      table,
+      copyFrom,
+      row:
+        r.kind === 'wechat'
+          ? { ...r, name: r.name.trim(), query: r.query.trim(), accounts, url: accounts[0]?.url || '' }
+          : r.kind === 'x-topic'
+          ? { ...r, name: r.name.trim(), query: r.query.trim(), url: topicURL(r.query) }
+          : { ...r, name: r.name.trim() },
+      members: table === 'topics' ? members : undefined,
+    })
+    setSaving(false)
+    if (response) {
       close()
+      if (copyFrom) ctx.toast('已创建任务「' + r.name.trim() + '」')
       if (remove && table === 'topics') go('home')
       if (remove && table === 'drafts') go('write')
     }
   }
   return (
-    <Modal title={r.kind === 'wechat' && !row ? '微信公众号' : title} close={close}>
-      {r.kind === 'wechat' && !row && (
+    <Modal title={newWechat ? '微信公众号' : title} close={close}>
+      {newWechat && (
         <div className="seg wx-tabs">
           <Btn className={!single ? 'selected' : ''} onClick={() => importOne(false)}>
             搜索与订阅
@@ -794,9 +812,10 @@ function Form({ config, ctx }) {
           </p>
         ) : (
           <>
-            <Field title="名称">
+            <Field title="名称" hint={copyFrom ? '保存后将创建独立任务，原任务保持不变。' : undefined}>
               <input
                 autoFocus
+                onFocus={copyFrom ? (e) => e.target.select() : undefined}
                 required
                 maxLength={90}
                 placeholder={table === 'tasks' ? '例如 GitHub Trending' : '输入' + names[table] + '名称'}
@@ -913,7 +932,16 @@ function Form({ config, ctx }) {
                     />
                   </Field>
                 )}
-                <Field title="所属专题">
+                <Field
+                  title="所属专题"
+                  hint={
+                    scheduledLists.length
+                      ? '保存后会随「' +
+                        scheduledLists.map((l) => l.name).join('」「') +
+                        '」定时运行。需要先试跑时可选「无专题」。'
+                      : undefined
+                  }
+                >
                   <select {...bind('topic')}>
                     <option value="">无专题</option>
                     {db.topics.map((t) => (
@@ -985,10 +1013,10 @@ function Form({ config, ctx }) {
           <Btn onClick={close}>取消</Btn>
           <Btn
             type="submit"
-            disabled={!remove && r.kind === 'wechat' && !verification.canSave}
+            disabled={saving || (!remove && r.kind === 'wechat' && !verification.canSave)}
             kind={remove ? 'danger' : 'primary'}
           >
-            {remove ? '确认删除' : '保存'}
+            {remove ? '确认删除' : copyFrom ? '保存副本' : '保存'}
           </Btn>
         </div>
       </form>
