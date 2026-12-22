@@ -60,7 +60,13 @@ export async function summarize(articles, prompt, agent = ask) {
       '。仅返回 JSON 字符串数组，数组长度必须为 ' +
       articles.length +
       '，不要代码围栏。原始资料：\n' +
-      JSON.stringify(articles.map((a) => ({ title: a.title, text: a.body.slice(0, 11000) })))
+      JSON.stringify(
+        articles.map((a) => ({
+          title: a.title,
+          ...(a.partial ? { 范围: '仅有摘录，请勿推测全文' } : {}),
+          text: a.body.slice(0, 11000),
+        }))
+      )
   )
   let summaries
   try {

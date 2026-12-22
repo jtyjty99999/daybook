@@ -135,11 +135,14 @@ export default function parse({ $, limit }) {
 
 ### 微信公众号
 
-[微信适配器](../src/wechat.mjs)从 [Wechat2RSS 公开目录](https://wechat2rss.xlab.app/list/all.html)读取账号，限制订阅源为该域名下的正式 XML 地址。任务类型为 `wechat`，保存 `accounts[]`、`query` 和 `limit`，主来源地址与首个账号一致。预览与定时任务共享相同的搜索逻辑。目录缓存 6 小时，订阅内容缓存 10 分钟，最多保留 16 项。并发请求共用同一个 Promise，失败后移除缓存。
+[微信适配器](../src/wechat.mjs)为预览和定时任务提供同一个搜索入口。任务类型为 `wechat`，保存 `accounts[]`、`query` 和 `limit`，主地址与首个账号一致。一次读取 1–6 个账号，关键词在本机按空格拆分，所有词都要命中。按链接去重并按发布时间倒序保留 1–10 篇。目录缓存 6 小时，搜索结果、正文和订阅内容缓存 10 分钟，最多保留 16 项。并发请求共用同一个 Promise，失败时移除缓存。
 
-每次依次读取 1–6 个订阅源，每源检查前 50 个候选。解析 `content:encoded` 或 `content` 的文本，排除脚本、表单和媒体元素。关键词在本机按空格拆分并全部匹配。按微信文章链接去重，按发布时间降序保留 1–10 篇。多个来源中部分失败会记录警告。没有命中时跳过摘要。每条简报文章记录 `account`、`published` 与 `wechatText`，供重启后阅读、备份和存档。
+- **名称**。带 `mode: 'name'` 的账号使用固定的搜狗微信入口，按名称构造并校验 URL。[搜索页解析器](../src/wechat-search.mjs)解析结果卡片，过滤非微信文章链接、发布者不符的文章和重复项，最多尝试读取前 10 个匹配候选。正文可读时再次核对公众号署名。遇到微信验证页时暂停自动读取微信原文 10 分钟。只有搜索摘录时保留 `partial` 标记，并给预览、简报和运行日志标注范围。
+- **RSS**。旧账号沿用 [Wechat2RSS 公开目录](https://wechat2rss.xlab.app/list/all.html)的 XML 地址，逐源检查前 50 项，解析 `content:encoded` 或 `content`。不同账号可以采用不同来源。
 
-单篇导入限制为微信文章链接，去除分享参数。服务从 `#activity-name`、`#js_name` 和 `#js_content` 提取内容，拒绝验证页。Mac 版还可经 [WechatCapture.swift](../WechatCapture.swift) 打开临时 WebKit 窗口。此窗口不共享登录态，不注册工作台消息桥，主页面限微信文章域名。用户点击提取后，隔离脚本读取当前文章的标题、账号和可见正文。用户确认后才写入资料库。此流程无需桌面辅助功能权限。
+优先保存规范化的微信原文链接。搜狗返回的临时微信地址只在内存中使用，找不到永久链接时保存按账号和标题回搜的地址，禁止将搜索页当作正文补全。简报记录 `account`、`published`、`wechatText` 和可用的版式。补全已存档摘录前备份本地数据，保留文章 ID 和专题。
+
+Mac 版经 [WechatCapture.swift](../WechatCapture.swift) 打开临时 WebKit 窗口。搜索与正文分别限制到指定的搜狗和微信域名。此窗口不共享其他浏览器的登录态，不注册工作台消息桥。用户手动验证并点击提取后，隔离脚本仅读取结果卡片或选定文章的标题、账号和正文。列表走与自动搜索相同的解析器，文章走现有图文存档流程，无需桌面辅助功能权限。
 
 ### X 话题热门
 
@@ -246,6 +249,7 @@ JSON 备份按引用收集图片并以 Base64 存入 `media` 字段。导入时�
 | `write` | `prompt, text` | 返回写作建议。 |
 | `import` | `backup` | 完整恢复工作区。 |
 | `wechat-directory` / `wechat-search` | 目录无需参数，搜索使用 `row.accounts, row.query, row.limit` | 返回账号列表或匹配文章和来源警告，预览不落盘。 |
+| `wechat-results` / `wechat-original` | 手动搜索的账号和结果卡片，或文章 ID | 缓存验证后的结果，或取当前可用的阅读地址。 |
 | `wechat-fetch` / `wechat-save` | `row.url`，保存时附标题、正文、账号和专题 | 提取微信单篇文本，或按链接去重存档。 |
 | `x-token` | `token` | 保存本地令牌，空串清除文件内容。环境变量优先时拒绝从界面覆盖。 |
 
@@ -253,7 +257,7 @@ JSON 备份按引用收集图片并以 Base64 存入 `media` 字段。导入时�
 
 ## 7. 验证和运维
 
-- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[个人空间测试](../test/personal.test.mjs)、[图文存档测试](../test/archive.test.mjs)、[公众号测试](../test/wechat.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
+- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[个人空间测试](../test/personal.test.mjs)、[图文存档测试](../test/archive.test.mjs)、[公众号测试](../test/wechat.test.mjs)、[按名称搜索测试](../test/wechat-name.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
 - `npm run doctor` 检查本机构建、缓存、存储、脚本、签名和 Git 隔离。运行服务后执行 `npm run doctor -- --live` 追加网络和远端只读检查。实现见 [scripts/doctor.mjs](../scripts/doctor.mjs)。
 - `npm run mac` 重新生成桌面应用。本地启动日志在 `bin/startup.log`，最近一次宿主状态在 `bin/desktop-status.json`。这两个文件不进入版本库。
 - `DAYBOOK_DATA` 控制数据目录，`CLAUDE_BIN` 指定 CLI，`RSSHUB_URL` 配置作者订阅实例。桌面版固定使用 4317 端口。自定义服务环境时可先在终端启动服务，再打开桌面版复用。

@@ -210,3 +210,15 @@ export function wechatArticleURL(raw) {
   } else url.search = ''
   return url.href
 }
+
+// The search URL is derived locally. A task can never substitute a different host.
+export function wechatByName(input) {
+  const name = input.trim()
+  return {
+    name,
+    mode: 'name',
+    url: 'https://www.sogou.com/iweixin?tab=weixin_vertical&query=' + encodeURIComponent(name),
+  }
+}
+export const wechatResultURL = (account, title) => wechatByName(account + ' ' + title).url
+export const accountKey = (name) => name.normalize('NFKC').replace(/\s+/g, '').toLowerCase()

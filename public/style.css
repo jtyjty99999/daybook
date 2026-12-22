@@ -1777,3 +1777,12 @@ iframe {
     gap: 5px;
   }
 }
+.wx-results details {
+  min-width: 0;
+  flex: 1;
+}
+.wx-results .wx-capture {
+  display: flex;
+  margin-top: 8px;
+  font-size: 12px;
+}

@@ -8,7 +8,7 @@ import {
 } from './personal.jsx'
 import { folderPath } from './personal.mjs'
 import { ArchivedArticle, savedMessage } from './archive.jsx'
-import { WechatFields, WechatImport } from './wechat.jsx'
+import { WechatFields, WechatImport, selectedAccounts } from './wechat.jsx'
 import { useReaderTranslation } from './reader-translation.jsx'
 import React, { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -71,7 +71,7 @@ import {
   topicURL,
   popularity,
   rankPosts,
-  wechatDefaults,
+  wechatResultURL,
 } from './data.mjs'
 
 const nav = {
@@ -138,7 +138,7 @@ const download = (name, body, type = 'text/markdown') => {
 }
 function Mark({ a }) {
   const host = source(a)
-  if (host === 'mp.weixin.qq.com')
+  if (host === 'mp.weixin.qq.com' || a.account)
     return (
       <b className="mark wx-mark">
         <MessagesSquare size={14} />
@@ -250,6 +250,7 @@ function Source({ a }) {
     <span className="line source">
       <Mark a={a} />
       {a.account || a.task || source(a)}
+      {a.partial && a.account && ' · 仅摘录'}
       {!!a.published && ' · ' + new Date(a.published).toLocaleDateString('zh-CN')}
     </span>
   )
@@ -544,7 +545,7 @@ function Manager({ table, ctx }) {
                   table,
                   defaults: {
                     kind: 'wechat',
-                    accounts: wechatDefaults,
+                    accounts: [],
                     query: '',
                     name: '微信早读',
                     topic: filter,
@@ -724,6 +725,7 @@ function Form({ config, ctx }) {
   const { table, row, defaults, remove } = config
   const { db, close, act, go } = ctx
   const [single, importOne] = useState(false)
+  const [filterAccount, findAccount] = useState('')
   const [members, assign] = useState(db.tasks.filter((t) => row && t.topic === row.id).map((t) => t.id))
   const [r, set] = useState(
     row || {
@@ -743,13 +745,15 @@ function Form({ config, ctx }) {
   const title = (remove ? '删除' : row ? '编辑' : '新建') + names[table]
   async function submit(e) {
     e.preventDefault()
+    const accounts =
+      r.kind === 'wechat' && !remove ? selectedAccounts(r.accounts, filterAccount) : r.accounts
     if (
       await act({
         op: remove ? 'delete' : 'edit',
         table,
         row:
           r.kind === 'wechat'
-            ? { ...r, name: r.name.trim(), query: r.query.trim(), url: r.accounts[0]?.url || '' }
+            ? { ...r, name: r.name.trim(), query: r.query.trim(), accounts, url: accounts[0]?.url || '' }
             : r.kind === 'x-topic'
             ? { ...r, name: r.name.trim(), query: r.query.trim(), url: topicURL(r.query) }
             : { ...r, name: r.name.trim() },
@@ -839,7 +843,7 @@ function Form({ config, ctx }) {
             {table === 'tasks' && (
               <>
                 {r.kind === 'wechat' ? (
-                  <WechatFields ctx={ctx} r={r} put={put} />
+                  <WechatFields ctx={ctx} r={r} put={put} filter={filterAccount} find={findAccount} />
                 ) : r.kind === 'x-topic' ? (
                   <TopicFields r={r} put={put} ready={db.xReady} />
                 ) : (
@@ -865,11 +869,11 @@ function Form({ config, ctx }) {
                           delete next.query
                           delete next.hours
                           delete next.accounts
+                          findAccount('')
                           next.url = ''
                         }
                         if (kind === 'x-topic') Object.assign(next, { query: '', hours: 24, url: '' })
-                        if (kind === 'wechat')
-                          Object.assign(next, { accounts: wechatDefaults, query: '', url: '' })
+                        if (kind === 'wechat') Object.assign(next, { accounts: [], query: '', url: '' })
                         set(next)
                       }}
                     >
@@ -972,7 +976,7 @@ function Form({ config, ctx }) {
           <Btn onClick={close}>取消</Btn>
           <Btn
             type="submit"
-            disabled={!remove && r.kind === 'wechat' && !r.accounts.length}
+            disabled={!remove && r.kind === 'wechat' && !r.accounts.length && !filterAccount.trim()}
             kind={remove ? 'danger' : 'primary'}
           >
             {remove ? '确认删除' : '保存'}
@@ -984,7 +988,7 @@ function Form({ config, ctx }) {
 }
 function Reader({ ctx, entry, back }) {
   const { db, act, archive, working, write } = ctx
-  const { a, offline } = entry
+  const { a, offline, openUrl = a.url } = entry
   const stored = saved(db, a),
     native = window.webkit?.messageHandlers?.reader
   const [mode, change] = useState(offline ? 'text' : 'web'),
@@ -1012,10 +1016,10 @@ function Reader({ ctx, entry, back }) {
     }
   }
   useEffect(() => {
-    if (mode !== 'web' || !native) return
+    if (mode !== 'web' || !native || !openUrl) return
     const draw = () => {
       const { x, y, width, height } = box.current.getBoundingClientRect()
-      native.postMessage({ url: a.url, x, y, width, height })
+      native.postMessage({ url: openUrl, x, y, width, height })
     }
     const observer = new ResizeObserver(draw)
     observer.observe(box.current)
@@ -1024,7 +1028,7 @@ function Reader({ ctx, entry, back }) {
       observer.disconnect()
       native.postMessage({})
     }
-  }, [mode, a.url])
+  }, [mode, openUrl])
   async function read() {
     switchMode('text')
     fail('')
@@ -1059,10 +1063,14 @@ function Reader({ ctx, entry, back }) {
               {stored ? '本地存档' : '纯净阅读'}
             </Btn>
           </div>
-          <a className="line muted" href={a.url} target="_blank" rel="noreferrer">
-            {source(a)}
-            <ExternalLink size={14} />
-          </a>
+          {openUrl && (
+            <a className="line muted" href={openUrl} target="_blank" rel="noreferrer">
+              {a.account && new URL(openUrl).hostname === 'www.sogou.com'
+                ? '按标题查找原文'
+                : source({ url: openUrl })}
+              <ExternalLink size={14} />
+            </a>
+          )}
         </div>
         <div className="line">
           {translation.controls}
@@ -1086,12 +1094,12 @@ function Reader({ ctx, entry, back }) {
       <div className="frame">
         {mode === 'web' ? (
           <div className="web" ref={box}>
-            {!native && (
+            {!native && openUrl && (
               <>
                 <iframe
                   hidden={!!translation.translated}
-                  key={a.url}
-                  src={a.url}
+                  key={openUrl}
+                  src={openUrl}
                   title={a.title}
                   sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
                   referrerPolicy="no-referrer"
@@ -1099,7 +1107,7 @@ function Reader({ ctx, entry, back }) {
                 {translation.frame}
                 <div className="hint" hidden={!!translation.translated}>
                   网站限制嵌入时，可
-                  <a href={a.url} target="_blank" rel="noreferrer">
+                  <a href={openUrl} target="_blank" rel="noreferrer">
                     打开原文 ↗
                   </a>{' '}
                   或 <button onClick={read}>切换纯净阅读</button>
@@ -1112,7 +1120,7 @@ function Reader({ ctx, entry, back }) {
             <div>
               <Source a={a} />
               <h1>{translation.translated?.[0] || a.title}</h1>
-              {stored?.partial && <p>仅保存了来源提供的摘录</p>}
+              {(stored || a).partial && <p>当前内容仅为来源提供的摘录。</p>}
               {stored ? (
                 <ArchivedArticle
                   stored={stored}
@@ -1808,6 +1816,8 @@ function App() {
           'translate',
           'wechat-search',
           'wechat-directory',
+          'wechat-original',
+          'wechat-results',
           'wechat-fetch',
         ].includes(data.op)
       )
@@ -1841,7 +1851,15 @@ function App() {
   }
   function open(a, offline = false) {
     prior.current = scroll.current?.scrollTop
-    read({ a, offline })
+    const lookup = a.account && a.url === wechatResultURL(a.account, a.title)
+    read({ a, offline, openUrl: lookup ? null : a.url })
+    if (lookup) {
+      const resolve = (url) =>
+        read((current) => (current?.a === a ? { ...current, openUrl: url } : current))
+      act({ op: 'wechat-original', id: a.id })
+        .then(({ result }) => resolve(result))
+        .catch(() => resolve(a.url))
+    }
     act({ op: 'read', id: a.id })
   }
   function write(a, d) {

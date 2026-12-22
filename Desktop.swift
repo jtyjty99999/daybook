@@ -100,7 +100,7 @@ final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWith
         if message.name == "wechat" {
             guard message.frameInfo.isMainFrame, message.webView === appView, capture == nil,
                   let input = message.body as? [String:Any], let address = input["url"] as? String,
-                  let url = URL(string:address), WechatCapture.isArticle(url)
+                  let url = URL(string:address), WechatCapture.isArticle(url) || WechatCapture.isSearch(url)
             else { replyHandler(nil, "请检查微信文章链接或关闭已有窗口"); return }
             capture = WechatCapture(parent:window,url:url) { [weak self] value, error in
                 self?.capture = nil

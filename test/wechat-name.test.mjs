@@ -1,0 +1,147 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { wechatByName, wechatDefaults } from '../src/data.mjs'
+import { checkSearch, wechatService } from '../src/wechat.mjs'
+import { searchCards } from '../src/wechat-search.mjs'
+import { workspace, validate } from '../src/workspace.mjs'
+
+const name = '测试笔记'
+const account = wechatByName(name)
+const task = {
+  name: '个人早读',
+  kind: 'wechat',
+  url: account.url,
+  accounts: [account],
+  query: '',
+  limit: 3,
+  topic: '',
+  time: '08:30',
+  enabled: true,
+  prompt: '',
+  selector: '',
+}
+const direct = 'https://mp.weixin.qq.com/s/example'
+const temp = 'http://mp.weixin.qq.com/s?src=11&signature=temporary&timestamp=123&key=secret'
+function card(url = temp, author = name, date = '2026-08-04', title = '新文章') {
+  return `<article class="result-card">
+    <a href="${url.replaceAll('&', '&amp;')}" data-log='{"linkid":"title"}'>${title}</a>
+    <a data-log='{"linkid":"summary"}'>有关 <em>Agent</em> 的公开摘录…</a>
+    <a data-log='{"linkid":"metainfo"}'><div><span>${author}</span><span>${date}</span></div></a>
+  </article>`
+}
+function article(author = name) {
+  return `<meta property="og:url" content="${direct}?key=secret"><h1 id="activity-name">新文章</h1><span id="js_name">${author}</span>
+  <div id="js_content"><p>Agent Harness 工程</p><pre>  line1\n    line2</pre><img data-src="https://example.com/a.jpg"></div>`
+}
+const dir = () => mkdtempSync(join(tmpdir(), 'daybook-name-'))
+test('name search derives a fixed URL, rejects spoofed sources and keeps keyword searches local', () => {
+  const sample = wechatByName(' Example & 测试 ')
+  const parsed = new URL(sample.url)
+  assert.equal(parsed.searchParams.get('query'), 'Example & 测试')
+  assert.equal(parsed.origin, 'https://www.sogou.com')
+  checkSearch(task)
+  checkSearch({ ...task, accounts: [account, wechatDefaults[0]] })
+  for (const bad of [
+    { ...account, url: direct },
+    { ...account, mode: 'rss' },
+    { ...account, name: 'other' },
+    wechatByName(''),
+  ]) {
+    assert.throws(() => checkSearch({ ...task, accounts: [bad] }))
+  }
+  assert.throws(() => checkSearch({ ...task, accounts: [account, wechatByName('测试 笔记')] }))
+})
+test('only exact publishers and allowed article URLs survive, ordered and deduplicated', () => {
+  const rows = searchCards(
+    card() +
+      card() +
+      card(direct, '其他测试笔记') +
+      card(direct, name, '2026-08-05', '更新') +
+      card('https://mp.weixin.qq.com.evil/s/fake') +
+      card('http://127.0.0.1:4317/'),
+    name
+  )
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].title, '更新')
+  assert.equal(rows[1].body, '有关 Agent 的公开摘录…')
+  assert(!rows[1].url.includes('signature'))
+  assert(!rows[1].openUrl.includes('secret'))
+  assert.match(rows[1].openUrl, /^https:\/\/mp\.weixin\.qq\.com/)
+  assert.throws(() => searchCards('请输入验证码', name), /手动验证/)
+  assert.throws(() => searchCards('<body></body>', name), /未能读取/)
+})
+test('name search reads full text including code and images, validates publisher again, caches and canonicalizes', async () => {
+  const calls = []
+  const service = wechatService(async (url) => {
+    calls.push(url)
+    if (url === account.url) return { url, html: card() + card(direct, name, '2026-08-02', '冒名') }
+    return { url, html: article(url === direct ? '其他账号' : name) }
+  })
+  const [preview, run] = await Promise.all([
+    service.search({ ...task, query: 'Agent harness' }),
+    service.run(task),
+  ])
+  assert.equal(calls.length, 3)
+  assert(!calls.some((url) => url.includes('harness')))
+  assert.equal(preview.items.length, 1)
+  const item = run.batch[0]
+  assert.equal(item.url, direct)
+  assert.equal(item.partial, undefined)
+  assert.match(item.body, /Harness/)
+  assert.match(JSON.stringify(item.layout), /a.jpg/)
+  assert.match(item.body, /line1\n    line2/)
+  assert(!JSON.stringify(item).includes('temporary'))
+})
+test('challenge stops further page requests, preserves labeled excerpts in scheduled digests and allows manual completion', async () => {
+  let calls = 0
+  const path = dir()
+  const w = workspace(path, {
+    agent: async (input) => (input.includes('JSON') ? '["摘录一","摘录二"]' : '要点'),
+    download: async (url) => {
+      if (url === account.url) return { url, html: card() + card(direct, name, '2026-08-02', '旧文章') }
+      calls++
+      return { url: 'https://mp.weixin.qq.com/mp/wappoc_appmsgcaptcha', html: '请验证' }
+    },
+  })
+  const id = await w.action({ op: 'edit', table: 'tasks', row: task })
+  const { run, promise } = w.start('tasks', id)
+  await promise
+  assert.equal(calls, 1)
+  assert.equal(run.status, 'partial')
+  const first = w.db.digests[0].articles[0]
+  assert(first.partial)
+  assert.match(await w.action({ op: 'wechat-original', id: first.id }), /signature=/)
+  assert.match(await w.action({ op: 'content', id: first.id }), /摘录/)
+  assert((await w.action({ op: 'archive', id: first.id })).partial)
+  await assert.rejects(w.action({ op: 'repair', id: first.id }), /仅有搜索链接/)
+  assert(!JSON.stringify(w.backup()).includes('temporary'))
+  const restored = workspace(path)
+  validate(restored.db)
+  assert.equal(await restored.action({ op: 'wechat-original', id: first.id }), first.url)
+  await restored.action({
+    op: 'wechat-save',
+    row: { ...first, partial: false, body: '补全的文章', html: '<p>补全的文章</p><pre>code</pre>' },
+  })
+  assert.equal(restored.db.archive.length, 1)
+  assert(!restored.db.archive[0].partial)
+  assert.match(JSON.stringify(restored.db.archive[0].layout), /code/)
+})
+test('manual results unblock a preview and mix with RSS even after a failed name search', async () => {
+  const svc = wechatService(async (url) => {
+    if (url === account.url) return { url, html: '需输入验证码' }
+    if (url === direct) return { url, html: article() }
+    return {
+      url,
+      html: '<rss><item><title>文章</title><link>https://mp.weixin.qq.com/s/other</link><content>内容</content></item></rss>',
+    }
+  })
+  await assert.rejects(svc.search(task), /手动验证/)
+  const mixed = { ...task, accounts: [account, wechatDefaults[0]] }
+  assert.equal((await svc.search(mixed)).items.length, 1)
+  assert.throws(() => svc.acceptPage(account, card(direct, '测试笔记转载')), /署名/)
+  assert.equal(svc.acceptPage(account, card(direct)), 1)
+  assert.equal((await svc.search(mixed)).items.length, 2)
+})

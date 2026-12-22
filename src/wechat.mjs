@@ -1,7 +1,8 @@
 import { articleLayout, articleText } from './article.mjs'
 import { load } from 'cheerio'
 import { randomUUID } from 'node:crypto'
-import { wechatDefaults, wechatDirectory, wechatArticleURL } from './data.mjs'
+import { searchCards, canonicalArticle } from './wechat-search.mjs'
+import { accountKey, wechatByName, wechatDefaults, wechatDirectory, wechatArticleURL } from './data.mjs'
 
 const feedURL = /^https:\/\/wechat2rss\.xlab\.app\/feed\/[0-9a-f]{40}\.xml$/
 export function checkSearch({ accounts, query, limit }) {
@@ -15,9 +16,15 @@ export function checkSearch({ accounts, query, limit }) {
         !a.name.trim() ||
         a.name.length > 100 ||
         typeof a.url !== 'string' ||
-        !feedURL.test(a.url)
+        (a.mode === 'name'
+          ? a.name !== a.name.trim() || /[\x00-\x1f]/.test(a.name) || a.url !== wechatByName(a.name).url
+          : a.mode !== undefined || !feedURL.test(a.url))
     ) ||
-    new Set(accounts.map((a) => a.url)).size !== accounts.length
+    new Set(accounts.map((a) => a.url)).size !== accounts.length ||
+    accounts.some(
+      (a) =>
+        a.mode === 'name' && accounts.some((b) => b !== a && accountKey(a.name) === accountKey(b.name))
+    )
   )
     throw Error('请选择 1 至 6 个不同的微信公众号')
   if (
@@ -47,20 +54,21 @@ export function directory(html) {
   return [...found.values()]
 }
 
-export function wechatPage({ html, url }) {
+export function wechatPage({ html, url }, fallback) {
   const $ = load(html)
+  const permalink = fallback && canonicalArticle($, url, fallback)
   const root = $('#js_content').first()
   const title = (
     $('#activity-name').text() ||
     $('meta[property="og:title"]').attr('content') ||
     $('title').text()
   ).trim()
-  const layout = articleLayout(root, url)
+  const layout = articleLayout(root, permalink || url)
   const body = articleText(layout).slice(0, 200000)
   if (!title || !body || /captcha|verify/i.test(new URL(url).pathname))
     throw Error('微信需要验证或正文不可用，请在「微信公众号 → 导入单篇」中打开网页提取，或粘贴正文')
   return {
-    url: wechatArticleURL(url),
+    url: permalink || wechatArticleURL(url),
     title,
     body,
     layout,
@@ -98,11 +106,22 @@ export function feedArticles(html, account) {
 
 export function wechatService(fetchPage) {
   const cache = new Map()
+  const originals = new Map()
+  let verifyUntil = 0
+  function rememberLink(item) {
+    if (item.url === item.openUrl) return
+    if (originals.size >= 100) originals.delete(originals.keys().next().value)
+    originals.set(item.url, { until: Date.now() + 600000, url: item.openUrl })
+  }
+  function original(url) {
+    const last = originals.get(url)
+    return last?.until > Date.now() ? last.url : url
+  }
   // Share in-flight requests between preview, independent tasks and daily lists.
-  async function cached(url, ttl, parse) {
+  async function cached(url, ttl, request) {
     const last = cache.get(url)
     if (last?.until > Date.now()) return last.promise
-    const promise = fetchPage(url).then((page) => parse(page.html))
+    const promise = request()
     cache.set(url, { promise, until: Date.now() + ttl })
     if (cache.size > 16) cache.delete(cache.keys().next().value)
     try {
@@ -112,11 +131,46 @@ export function wechatService(fetchPage) {
       throw e
     }
   }
-  const feed = (account) => cached(account.url, 600000, (html) => feedArticles(html, account.name))
+  const parsed = (url, ttl, parse) => cached(url, ttl, async () => parse((await fetchPage(url)).html))
+  const feed = (account) => parsed(account.url, 600000, (html) => feedArticles(html, account.name))
+  const cards = (account) => parsed(account.url, 600000, (html) => searchCards(html, account.name))
+  function acceptPage(account, html) {
+    checkSearch({ accounts: [account], query: '', limit: 1 })
+    if (account.mode !== 'name' || typeof html !== 'string' || html.length > 2000000)
+      throw Error('请检查公众号搜索页')
+    const items = searchCards(html, account.name)
+    if (!items.length) throw Error('搜索页没有与「' + account.name + '」署名一致的文章，请核对全名')
+    cache.set(account.url, { promise: Promise.resolve(items), until: Date.now() + 600000 })
+    if (cache.size > 16) cache.delete(cache.keys().next().value)
+    return items.length
+  }
+  async function complete(item) {
+    if (Date.now() < verifyUntil && !cache.has(item.openUrl)) return item
+    const full = await cached(item.openUrl, 600000, async () => {
+      if (Date.now() < verifyUntil) return null
+      const page = await fetchPage(item.openUrl)
+      if (/captcha|verify/i.test(new URL(page.url).pathname)) {
+        verifyUntil = Date.now() + 600000
+        return null
+      }
+      return wechatPage(page, item.url)
+    }).catch(() => null)
+    if (!full) return item
+    if (accountKey(full.account) !== accountKey(item.account)) return null
+    // A signed link may render without a canonical permalink. Keep the title
+    // used to construct the durable search link, even if punctuation differs.
+    const temporary = full.url === item.url && item.openUrl !== item.url
+    return {
+      ...full,
+      ...(temporary ? { title: item.title, account: item.account } : {}),
+      published: item.published,
+      openUrl: temporary ? item.openUrl : full.url,
+    }
+  }
   async function lookup(article, task) {
     const accounts = task?.kind === 'wechat' ? task.accounts : wechatDefaults
     const account = accounts.find((a) => a.name === article.account)
-    if (!account) return
+    if (!account || account.mode === 'name') return
     return (await feed(account)).find((a) => a.url === article.url)
   }
   async function search(task) {
@@ -124,24 +178,49 @@ export function wechatService(fetchPage) {
     const terms = task.query.toLowerCase().split(/\s+/).filter(Boolean)
     const matched = new Map(),
       warnings = []
+    let unavailable = 0
+    const matches = (item) => {
+      const text = (item.title + ' ' + item.body).toLowerCase()
+      return terms.every((t) => text.includes(t))
+    }
     for (const account of task.accounts) {
       try {
-        const items = await feed(account)
-        for (const item of items) {
-          const text = (item.title + ' ' + item.body).toLowerCase()
-          if (terms.every((t) => text.includes(t)) && !matched.has(item.url)) matched.set(item.url, item)
+        const byName = account.mode === 'name'
+        const list = byName ? await cards(account) : await feed(account)
+        if (byName && !list.length) {
+          warnings.push(account.name + ' · 未找到署名匹配的公开文章，请核对公众号全名或稍后重试')
+          continue
         }
+        let hits = 0,
+          skipped = false,
+          rejected = false
+        for (const candidate of byName ? list.slice(0, 10) : list) {
+          const item = byName ? await complete(candidate) : candidate
+          if (!item) {
+            rejected = true
+            continue
+          }
+          if (item.partial) skipped = true
+          if (!item.body || !matches(item) || matched.has(item.url)) continue
+          if (byName) rememberLink(item)
+          matched.set(item.url, item)
+          if (byName && ++hits >= task.limit) break
+        }
+        if (rejected) warnings.push(account.name + ' · 已跳过微信原文署名不一致的文章')
+        if (skipped)
+          warnings.push(account.name + ' · 微信需要验证或正文不可用，部分文章仅能检索标题和搜索摘录')
       } catch (e) {
+        unavailable++
         warnings.push(account.name + ' · ' + e.message)
       }
     }
-    if (warnings.length === task.accounts.length) throw Error(warnings.join('；'))
+    if (unavailable === task.accounts.length) throw Error(warnings.join('；'))
     const items = [...matched.values()].sort((a, b) => b.published - a.published).slice(0, task.limit)
     return { items, warnings }
   }
   async function run(task) {
     const { items, warnings } = await search(task)
-    const batch = items.map((a) => ({
+    const batch = items.map(({ openUrl, ...a }) => ({
       ...a,
       id: randomUUID(),
       taskId: task.id,
@@ -150,5 +229,12 @@ export function wechatService(fetchPage) {
     }))
     return { batch, warning: warnings.join('；') }
   }
-  return { search, run, lookup, accounts: () => cached(wechatDirectory, 21600000, directory) }
+  return {
+    search,
+    run,
+    lookup,
+    original,
+    acceptPage,
+    accounts: () => parsed(wechatDirectory, 21600000, directory),
+  }
 }

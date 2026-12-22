@@ -8,7 +8,7 @@ import { searchTopic, saveToken, xToken } from './x-topic.mjs'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, copyFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { dayKey, clock, matches, seed, topicURL, wechatArticleURL } from './data.mjs'
+import { dayKey, clock, matches, seed, topicURL, wechatResultURL, wechatArticleURL } from './data.mjs'
 import { collect, download, extract, web, parsers, staticPage } from './fetch.mjs'
 import { ask, summarize } from './agent.mjs'
 
@@ -347,6 +347,8 @@ export function workspace(dir, services = {}) {
     }
   }
   async function recoverLayout(a) {
+    if (a.account && a.url === wechatResultURL(a.account, a.title))
+      throw Error('仅有搜索链接，请从公众号搜索预览中打开微信原文提取')
     const task = db.tasks.find((t) => t.id === a.taskId)
     if (a.account) {
       const item = await wechat.lookup(a, task).catch(() => null)
@@ -375,6 +377,8 @@ export function workspace(dir, services = {}) {
     }
     if (op === 'wechat-directory') return wechat.accounts()
     if (op === 'wechat-search') return wechat.search(row)
+    if (op === 'wechat-results') return wechat.acceptPage(row.account, row.html)
+    if (op === 'wechat-original') return wechat.original(article(id).url)
     if (op === 'wechat-fetch') {
       const url = wechatArticleURL(row.url)
       return wechatPage(await fetchPage(url))
@@ -401,9 +405,15 @@ export function workspace(dir, services = {}) {
       return archiveInfo(stored)
     }
     if (op === 'wechat-save') {
-      const url = wechatArticleURL(row.url)
+      const searchLink =
+        str(row.account) &&
+        row.account.trim() &&
+        row.account.length <= 100 &&
+        str(row.title) &&
+        row.url === wechatResultURL(row.account, row.title)
+      const url = searchLink ? row.url : wechatArticleURL(row.url)
       const saved = db.archive.find((a) => a.url === url)
-      if (saved) return { existing: true, id: saved.id }
+      if (saved && (!saved.partial || row.partial)) return { existing: true, id: saved.id }
       ensure(
         str(row.title) &&
           row.title.trim() &&
@@ -416,7 +426,20 @@ export function workspace(dir, services = {}) {
       const source = row.html ? articleLayout(load(row.html)('body'), url) : row.layout
       const layout = source ? await media.localize(source) : undefined
       const existing = db.archive.find((a) => a.url === url)
-      if (existing) return { existing: true, id: existing.id }
+      if (existing) {
+        if (existing.partial && !row.partial && layout?.length && existing.account === row.account) {
+          copyFileSync(file, file + '.' + Date.now() + '.bak')
+          existing.layout = layout
+          existing.body = row.body.trim()
+          existing.partial = false
+          existing.summary = existing.body.slice(0, 150)
+          delete existing.ai
+          delete existing.excerpt
+          save()
+          return { id: existing.id, ...media.stats(layout) }
+        }
+        return { existing: true, id: existing.id }
+      }
       const topic = row.topic ? find('topics', row.topic) : null
       const id = randomUUID()
       db.archive.unshift({
@@ -426,6 +449,7 @@ export function workspace(dir, services = {}) {
         body: row.body.trim(),
         ...(layout ? { layout } : {}),
         account: str(row.account) ? row.account.trim().slice(0, 100) : '',
+        ...(row.partial ? { partial: true } : {}),
         published: Number.isFinite(row.published) ? row.published : 0,
         task: '微信公众号',
         summary: row.body.trim().slice(0, 150),
@@ -434,7 +458,7 @@ export function workspace(dir, services = {}) {
         topicName: topic?.name || '',
       })
       save()
-      return { id, ...media.stats(layout) }
+      return { id, partial: !!row.partial, ...media.stats(layout) }
     }
     if (op === 'translate') return translateBatch(texts, language, agent)
     if (op === 'x-token') return saveToken(dir, token)
@@ -465,7 +489,8 @@ export function workspace(dir, services = {}) {
     if (op === 'summary') {
       const body = await content(a)
       const answer = await agent(
-        '用中文总结下文，先写一句结论，再分点概括论据和实践启发。使用 Markdown。补充要求：' +
+        (a.partial && body === (a.excerpt || a.body) ? '仅有摘录，注明依据有限，不推测原文。' : '') +
+          '用中文总结下文，先写一句结论，再分点概括论据和实践启发。使用 Markdown。补充要求：' +
           (db.tasks.find((t) => t.id === a.taskId)?.prompt || '无') +
           '\n原始资料：\n' +
           a.title +
