@@ -106,7 +106,7 @@ test('challenge stops further page requests, preserves labeled excerpts in sched
       return { url: 'https://mp.weixin.qq.com/mp/wappoc_appmsgcaptcha', html: '请验证' }
     },
   })
-  const id = await w.action({ op: 'edit', table: 'tasks', row: task })
+  const id = await w.action({ op: 'edit', table: 'tasks', row: { ...task } })
   const { run, promise } = w.start('tasks', id)
   await promise
   assert.equal(calls, 1)
@@ -144,4 +144,76 @@ test('manual results unblock a preview and mix with RSS even after a failed name
   assert.throws(() => svc.acceptPage(account, card(direct, '测试笔记转载')), /署名/)
   assert.equal(svc.acceptPage(account, card(direct)), 1)
   assert.equal((await svc.search(mixed)).items.length, 2)
+})
+
+test('typed publishers must match a public article before save, independent of keyword filters', async () => {
+  const requests = []
+  const w = workspace(dir(), {
+    download: async (url) => {
+      requests.push(url)
+      return { url, html: card(direct, name) }
+    },
+  })
+  const before = structuredClone(w.db.tasks)
+  const wrong = wechatByName('测试')
+  const edit = (row) => w.action({ op: 'edit', table: 'tasks', row })
+  await assert.rejects(edit({ ...task, accounts: [wrong], url: wrong.url }), /未找到署名为「测试」/)
+  assert.deepEqual(w.db.tasks, before)
+  await assert.rejects(
+    edit({ ...task, accounts: [wechatDefaults[0], wrong], url: wechatDefaults[0].url }),
+    /核对公众号全名/
+  )
+  assert.deepEqual(w.db.tasks, before)
+  assert.deepEqual(await w.action({ op: 'wechat-verify', row: account }), { name, count: 1 })
+  const id = await edit({ ...task, query: '未命中关键词' })
+  assert.equal(w.db.tasks.find((t) => t.id === id).accounts[0].name, name)
+  assert.equal(requests.filter((url) => url === account.url).length, 1)
+  assert(!requests.includes(direct))
+})
+
+test('invalid or unavailable names cannot be saved, and manual verification can recover', async () => {
+  const path = dir()
+  let calls = 0
+  const w = workspace(path, {
+    download: async (url) => {
+      calls++
+      if (calls === 1) throw Error('network unavailable')
+      return { url, html: '请输入验证码' }
+    },
+  })
+  const edit = (row) => w.action({ op: 'edit', table: 'tasks', row })
+  for (const value of ['!!!', 'https://mp.weixin.qq.com/s/a', '测试\u200b账号']) {
+    const bad = wechatByName(value)
+    await assert.rejects(edit({ ...task, accounts: [bad], url: bad.url }), /公众号全名/)
+  }
+  assert.equal(calls, 0)
+  await assert.rejects(edit({ ...task }), /暂时无法核验.*网络/)
+  await assert.rejects(edit({ ...task }), /暂时无法核验.*手动验证/)
+  assert(!w.db.tasks.some((t) => t.kind === 'wechat'))
+  await w.action({ op: 'wechat-results', row: { account, html: card() } })
+  const id = await edit({ ...task })
+  assert.equal(calls, 2)
+  const offline = workspace(path, {
+    download: async () => {
+      throw Error('offline')
+    },
+  })
+  const original = structuredClone(offline.db.tasks.find((t) => t.id === id))
+  const changed = wechatByName('未核验的名字')
+  await assert.rejects(
+    offline.action({
+      op: 'edit',
+      table: 'tasks',
+      row: { ...original, accounts: [changed], url: changed.url },
+    }),
+    /暂时无法核验/
+  )
+  assert.deepEqual(
+    offline.db.tasks.find((t) => t.id === id),
+    original
+  )
+  await offline.action({ op: 'edit', table: 'tasks', row: { ...original, time: '07:10' } })
+  assert.equal(offline.db.tasks.find((t) => t.id === id).time, '07:10')
+  await offline.action({ op: 'delete', table: 'tasks', row: original })
+  assert(!offline.db.tasks.some((t) => t.id === id))
 })

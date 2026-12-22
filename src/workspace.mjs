@@ -377,6 +377,7 @@ export function workspace(dir, services = {}) {
     }
     if (op === 'wechat-directory') return wechat.accounts()
     if (op === 'wechat-search') return wechat.search(row)
+    if (op === 'wechat-verify') return wechat.verify(row)
     if (op === 'wechat-results') return wechat.acceptPage(row.account, row.html)
     if (op === 'wechat-original') return wechat.original(article(id).url)
     if (op === 'wechat-fetch') {
@@ -462,6 +463,19 @@ export function workspace(dir, services = {}) {
     }
     if (op === 'translate') return translateBatch(texts, language, agent)
     if (op === 'x-token') return saveToken(dir, token)
+    if (op === 'edit' && table === 'tasks' && row.kind === 'wechat') {
+      checkSearch(row)
+      const previous = row.id ? find('tasks', row.id) : null
+      for (const account of row.accounts) {
+        if (account.mode !== 'name') continue
+        if (
+          previous?.kind === 'wechat' &&
+          previous.accounts.some((a) => a.mode === 'name' && a.url === account.url)
+        )
+          continue
+        await wechat.verify(account)
+      }
+    }
     if (op === 'edit' || op === 'delete') return edit(table, row, op === 'delete', members)
     if (op === 'run') return start(table, id).run.id
     if (op === 'import') {

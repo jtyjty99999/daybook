@@ -1,7 +1,14 @@
 import { savedMessage } from './archive.jsx'
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { Search, Bookmark, Check, X, LoaderCircle, ExternalLink } from 'lucide-react'
-import { accountKey, wechatByName, wechatDefaults, wechatDirectory, wechatArticleURL } from './data.mjs'
+import {
+  accountKey,
+  wechatByName,
+  wechatNameIssue,
+  wechatDefaults,
+  wechatDirectory,
+  wechatArticleURL,
+} from './data.mjs'
 
 function useRequest(act) {
   const [busy, setBusy] = useState(false),
@@ -20,13 +27,52 @@ function useRequest(act) {
   return { busy, error, request }
 }
 
-export function selectedAccounts(accounts, input) {
-  const name = input.trim()
-  if (!name || accounts.some((a) => accountKey(a.name) === accountKey(name))) return accounts
-  return [...accounts, wechatByName(name)]
+// Both preview and direct save must confirm a typed name before selecting it.
+export function useWechatName(accounts, act) {
+  const [filter, setFilter] = useState('')
+  const [checking, wait] = useState(false)
+  const [error, fail] = useState('')
+  const input = useRef(null)
+  const [match, matched] = useState(null)
+  const name = filter.trim()
+  const invalid =
+    name &&
+    (wechatNameIssue(name) ||
+      (accounts.some((a) => accountKey(a.name) === accountKey(name))
+        ? '这个公众号已经选过了，请清空输入或换一个名称'
+        : ''))
+  const candidate = name && !invalid ? wechatByName(name) : null
+  function find(text) {
+    setFilter(text)
+    if (text) matched(null)
+    fail('')
+  }
+  async function confirm() {
+    if (checking || invalid) return null
+    if (!candidate) return accounts
+    wait(true)
+    fail('')
+    try {
+      const { result } = await act({ op: 'wechat-verify', row: candidate })
+      if (!result?.count || accountKey(result.name) !== accountKey(name))
+        throw Error('暂时无法核验公众号名称，请重试')
+      if (!input.current?.isConnected) return null
+      matched(result)
+      return [...accounts, candidate]
+    } catch (e) {
+      fail(e.message)
+      input.current?.scrollIntoView({ block: 'center' })
+      return null
+    } finally {
+      wait(false)
+    }
+  }
+  const canSave = !checking && !invalid && !error && !!(accounts.length || candidate)
+  return { input, filter, find, candidate, invalid, checking, error, confirm, canSave, match }
 }
 
-export function WechatFields({ r, put, ctx, filter, find }) {
+export function WechatFields({ r, put, ctx, verification }) {
+  const { input, filter, find, candidate, invalid, checking } = verification
   const [catalog, list] = useState(null),
     [issue, warn] = useState('')
   const bridge = window.webkit?.messageHandlers?.wechat
@@ -52,18 +98,20 @@ export function WechatFields({ r, put, ctx, filter, find }) {
   const options = (filter.trim() ? catalog || wechatDefaults : wechatDefaults)
     .filter((a) => !selected(a) && accountKey(a.name).includes(accountKey(filter)))
     .slice(0, 6)
-  const accounts = selectedAccounts(r.accounts, filter)
-  const signature = JSON.stringify([accounts, r.query, r.limit])
-  const result = preview?.signature === signature ? preview : null
-  const disabled = busy || capturing || !accounts.length || accounts.length > 6
+  const signature = (accounts) => JSON.stringify([accounts, r.query, r.limit])
+  const result = !filter.trim() && preview?.signature === signature(r.accounts) ? preview : null
+  const locked = busy || capturing || checking
+  const disabled = locked || !!invalid || (!r.accounts.length && !candidate)
   async function search() {
     if (disabled) return
     report('')
     show(null)
+    const accounts = await verification.confirm()
+    if (!accounts) return
     put('accounts', accounts)
     find('')
     const data = await request('wechat-search', { accounts, query: r.query, limit: r.limit })
-    if (data) show({ ...data, signature })
+    if (data) show({ ...data, signature: signature(accounts) })
   }
   function enter(e) {
     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -110,7 +158,7 @@ export function WechatFields({ r, put, ctx, filter, find }) {
             <button
               type="button"
               className="chosen"
-              disabled={busy || capturing}
+              disabled={locked}
               key={a.url}
               onClick={() =>
                 put(
@@ -128,12 +176,18 @@ export function WechatFields({ r, put, ctx, filter, find }) {
         <div className="line">
           <input
             type="search"
+            ref={input}
             aria-label="搜索公众号"
+            aria-invalid={!!(invalid || verification.error)}
+            aria-describedby="wx-name-hint"
             placeholder="公众号全名，如甲子光年"
             maxLength={100}
             value={filter}
-            disabled={busy || capturing || r.accounts.length >= 6}
-            onChange={(e) => find(e.target.value)}
+            disabled={locked || r.accounts.length >= 6}
+            onChange={(e) => {
+              find(e.target.value)
+              report('')
+            }}
             onKeyDown={enter}
           />
           <button
@@ -142,16 +196,28 @@ export function WechatFields({ r, put, ctx, filter, find }) {
             disabled={disabled || !filter.trim()}
             onClick={search}
           >
-            按名称抓取
+            {checking ? '核验中…' : '按名称抓取'}
           </button>
         </div>
-        <span>回车抓取。搜狗微信会收到公众号名称，结果仅保留署名匹配的文章。</span>
+        <span role="status" id="wx-name-hint">
+          {verification.match &&
+          r.accounts.some(
+            (a) => a.mode === 'name' && accountKey(a.name) === accountKey(verification.match.name)
+          )
+            ? '已核对「' +
+              verification.match.name +
+              '」的署名，找到 ' +
+              verification.match.count +
+              ' 篇公开文章。'
+            : '回车抓取。拾页会在搜狗微信核对发布者署名，匹配后才会添加。'}
+        </span>
+        {(invalid || verification.error) && <p role="alert">{invalid || verification.error}</p>}
         {!!options.length && (
           <div className="wx-tags">
             {options.map((a) => (
               <button
                 type="button"
-                disabled={busy || capturing || r.accounts.length >= 6}
+                disabled={locked || r.accounts.length >= 6}
                 key={a.url}
                 onClick={() => {
                   put('accounts', [...r.accounts, a])
@@ -176,19 +242,12 @@ export function WechatFields({ r, put, ctx, filter, find }) {
         </span>
         {bridge && (
           <div className="wx-tags">
-            {r.accounts
-              .filter((a) => a.mode === 'name')
-              .map((a) => (
-                <button
-                  key={a.url}
-                  type="button"
-                  disabled={disabled || !!filter.trim()}
-                  onClick={() => extract(a)}
-                >
-                  <ExternalLink size={13} />
-                  打开搜索页提取 · {a.name}
-                </button>
-              ))}
+            {(candidate ? [candidate] : r.accounts.filter((a) => a.mode === 'name')).map((a) => (
+              <button key={a.url} type="button" disabled={disabled} onClick={() => extract(a)}>
+                <ExternalLink size={13} />
+                打开搜索页提取 · {a.name}
+              </button>
+            ))}
           </div>
         )}
         {captureError && <p role="alert">{captureError}</p>}
@@ -197,7 +256,7 @@ export function WechatFields({ r, put, ctx, filter, find }) {
         <strong>文章关键词（可选）</strong>
         <div className="line">
           <input
-            disabled={busy || capturing}
+            disabled={locked}
             name="query"
             aria-label="文章关键词"
             placeholder="例如 harness，留空查看最近文章"
@@ -250,7 +309,7 @@ export function WechatFields({ r, put, ctx, filter, find }) {
                       <button
                         type="button"
                         className="btn wx-capture"
-                        disabled={busy || capturing}
+                        disabled={locked}
                         onClick={() => extract(item)}
                       >
                         打开网页提取并存档全文
@@ -260,7 +319,7 @@ export function WechatFields({ r, put, ctx, filter, find }) {
                   <button
                     type="button"
                     className="btn icon"
-                    disabled={archived || busy || capturing}
+                    disabled={archived || locked}
                     title={
                       upgrade
                         ? '补全已存档的摘录'

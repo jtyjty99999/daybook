@@ -8,7 +8,7 @@ import {
 } from './personal.jsx'
 import { folderPath } from './personal.mjs'
 import { ArchivedArticle, savedMessage } from './archive.jsx'
-import { WechatFields, WechatImport, selectedAccounts } from './wechat.jsx'
+import { WechatFields, WechatImport, useWechatName } from './wechat.jsx'
 import { useReaderTranslation } from './reader-translation.jsx'
 import React, { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -725,7 +725,6 @@ function Form({ config, ctx }) {
   const { table, row, defaults, remove } = config
   const { db, close, act, go } = ctx
   const [single, importOne] = useState(false)
-  const [filterAccount, findAccount] = useState('')
   const [members, assign] = useState(db.tasks.filter((t) => row && t.topic === row.id).map((t) => t.id))
   const [r, set] = useState(
     row || {
@@ -739,14 +738,18 @@ function Form({ config, ctx }) {
       ...defaults,
     }
   )
+  const verification = useWechatName(r.accounts || [], act)
   const put = (key, value) => set((v) => ({ ...v, [key]: value }))
   const bind = (k) => ({ value: r[k], onChange: (e) => put(k, e.target.value) })
   const toggle = (k, id) => put(k, r[k].includes(id) ? r[k].filter((x) => x !== id) : [...r[k], id])
   const title = (remove ? '删除' : row ? '编辑' : '新建') + names[table]
   async function submit(e) {
     e.preventDefault()
-    const accounts =
-      r.kind === 'wechat' && !remove ? selectedAccounts(r.accounts, filterAccount) : r.accounts
+    let accounts = r.accounts
+    if (r.kind === 'wechat' && !remove) {
+      accounts = await verification.confirm()
+      if (!accounts) return
+    }
     if (
       await act({
         op: remove ? 'delete' : 'edit',
@@ -772,7 +775,11 @@ function Form({ config, ctx }) {
           <Btn className={!single ? 'selected' : ''} onClick={() => importOne(false)}>
             搜索与订阅
           </Btn>
-          <Btn className={single ? 'selected' : ''} onClick={() => importOne(true)}>
+          <Btn
+            className={single ? 'selected' : ''}
+            disabled={verification.checking}
+            onClick={() => importOne(true)}
+          >
             导入单篇
           </Btn>
         </div>
@@ -843,7 +850,7 @@ function Form({ config, ctx }) {
             {table === 'tasks' && (
               <>
                 {r.kind === 'wechat' ? (
-                  <WechatFields ctx={ctx} r={r} put={put} filter={filterAccount} find={findAccount} />
+                  <WechatFields ctx={ctx} r={r} put={put} verification={verification} />
                 ) : r.kind === 'x-topic' ? (
                   <TopicFields r={r} put={put} ready={db.xReady} />
                 ) : (
@@ -862,6 +869,7 @@ function Form({ config, ctx }) {
                   <Field title="解析方式">
                     <select
                       value={r.kind}
+                      disabled={verification.checking}
                       onChange={(e) => {
                         const kind = e.target.value
                         const next = { ...r, kind, selector: '' }
@@ -869,7 +877,7 @@ function Form({ config, ctx }) {
                           delete next.query
                           delete next.hours
                           delete next.accounts
-                          findAccount('')
+                          verification.find('')
                           next.url = ''
                         }
                         if (kind === 'x-topic') Object.assign(next, { query: '', hours: 24, url: '' })
@@ -976,7 +984,7 @@ function Form({ config, ctx }) {
           <Btn onClick={close}>取消</Btn>
           <Btn
             type="submit"
-            disabled={!remove && r.kind === 'wechat' && !r.accounts.length && !filterAccount.trim()}
+            disabled={!remove && r.kind === 'wechat' && !verification.canSave}
             kind={remove ? 'danger' : 'primary'}
           >
             {remove ? '确认删除' : '保存'}
@@ -1815,6 +1823,7 @@ function App() {
           'markdown',
           'translate',
           'wechat-search',
+          'wechat-verify',
           'wechat-directory',
           'wechat-original',
           'wechat-results',

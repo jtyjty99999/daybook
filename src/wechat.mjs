@@ -2,7 +2,14 @@ import { articleLayout, articleText } from './article.mjs'
 import { load } from 'cheerio'
 import { randomUUID } from 'node:crypto'
 import { searchCards, canonicalArticle } from './wechat-search.mjs'
-import { accountKey, wechatByName, wechatDefaults, wechatDirectory, wechatArticleURL } from './data.mjs'
+import {
+  accountKey,
+  wechatByName,
+  wechatNameIssue,
+  wechatDefaults,
+  wechatDirectory,
+  wechatArticleURL,
+} from './data.mjs'
 
 const feedURL = /^https:\/\/wechat2rss\.xlab\.app\/feed\/[0-9a-f]{40}\.xml$/
 export function checkSearch({ accounts, query, limit }) {
@@ -134,6 +141,31 @@ export function wechatService(fetchPage) {
   const parsed = (url, ttl, parse) => cached(url, ttl, async () => parse((await fetchPage(url)).html))
   const feed = (account) => parsed(account.url, 600000, (html) => feedArticles(html, account.name))
   const cards = (account) => parsed(account.url, 600000, (html) => searchCards(html, account.name))
+  // Check the publisher independently of optional article filters and full-text access.
+  async function verify(account) {
+    checkSearch({ accounts: [account], query: '', limit: 1 })
+    if (account.mode !== 'name') throw Error('请提供要核验的公众号全名')
+    const issue = wechatNameIssue(account.name)
+    if (issue) throw Error(issue)
+    let results
+    try {
+      results = await cards(account)
+    } catch (e) {
+      throw Error(
+        '暂时无法核验「' +
+          account.name +
+          '」。' +
+          (e.message.includes('搜狗') ? e.message : '请检查网络后重试，或在 Mac 版打开搜索页提取')
+      )
+    }
+    if (!results.length) {
+      cache.delete(account.url)
+      throw Error(
+        '未找到署名为「' + account.name + '」的公开文章，请核对公众号全名。搜索也可能尚未收录该账号'
+      )
+    }
+    return { name: results[0].account, count: results.length }
+  }
   function acceptPage(account, html) {
     checkSearch({ accounts: [account], query: '', limit: 1 })
     if (account.mode !== 'name' || typeof html !== 'string' || html.length > 2000000)
@@ -235,6 +267,7 @@ export function wechatService(fetchPage) {
     lookup,
     original,
     acceptPage,
+    verify,
     accounts: () => parsed(wechatDirectory, 21600000, directory),
   }
 }

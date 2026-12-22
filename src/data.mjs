@@ -222,3 +222,12 @@ export function wechatByName(input) {
 }
 export const wechatResultURL = (account, title) => wechatByName(account + ' ' + title).url
 export const accountKey = (name) => name.normalize('NFKC').replace(/\s+/g, '').toLowerCase()
+
+export function wechatNameIssue(input) {
+  const name = input.trim()
+  if (!name || name.length > 100 || !/[\p{L}\p{N}]/u.test(name) || /[\p{Cc}\p{Cf}]/u.test(name))
+    return '请输入公众号全名，不能只填符号或包含不可见字符'
+  if (/^(?:[a-z]+:\/\/|www\.|mp\.weixin\.qq\.com\/)/i.test(name))
+    return '请填写公众号全名。微信文章链接可在「导入单篇」中使用'
+  return ''
+}
