@@ -8,7 +8,7 @@ import {
 } from './personal.jsx'
 import { folderPath } from './personal.mjs'
 import { ArchivedArticle, savedMessage } from './archive.jsx'
-import { WechatFields, WechatImport, useWechatName } from './wechat.jsx'
+import { WechatFields, WechatImport, WechatReview, useWechatName } from './wechat.jsx'
 import { useReaderTranslation } from './reader-translation.jsx'
 import React, { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -72,6 +72,7 @@ import {
   popularity,
   rankPosts,
   wechatResultURL,
+  wechatSummary,
 } from './data.mjs'
 
 const nav = {
@@ -1496,6 +1497,55 @@ function Writer({ ctx, draft }) {
     </>
   )
 }
+function RunLog({ ctx, run, log }) {
+  const { db, modal } = ctx
+  const taskId = log.taskId || (run.table === 'tasks' ? run.target : null)
+  const task = db.tasks.find((t) => t.id === taskId && t.kind === 'wechat')
+  let { message, notice } = log
+  // Older records combined the total and a source warning. Keep their data intact.
+  if (task && !log.taskId && /^\d+ 篇 · /.test(message)) {
+    const articles = db.digests
+      .find((d) => d.id === run.digest)
+      ?.articles.filter((a) => a.taskId === task.id)
+    if (articles?.length) {
+      notice = message.replace(/^\d+ 篇 · /, '')
+      message = wechatSummary(articles)
+    }
+  }
+  const sources =
+    task?.accounts.filter(
+      (a) =>
+        a.mode === 'name' &&
+        (Array.isArray(log.review)
+          ? log.review.includes(a.name)
+          : (notice || message).includes(a.name + ' · '))
+    ) || []
+  const failed = log.error && !notice
+  return (
+    <div>
+      <div className={cx('line log', failed && 'error')}>
+        {failed ? <AlertCircle size={15} /> : <CheckCircle2 size={15} />}
+        {log.name} · {message}
+      </div>
+      {notice && (
+        <div className="line log error">
+          <AlertCircle size={15} />
+          {notice}
+        </div>
+      )}
+      {sources.length > 0 && (
+        <div className="wx-tags">
+          {sources.map((account) => (
+            <button key={account.url} onClick={() => modal({ review: { account, task } })}>
+              <Search size={14} />
+              单独查看 {account.name}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
 function Runs({ ctx }) {
   const { db, showDigest, run } = ctx
   return (
@@ -1515,10 +1565,7 @@ function Runs({ ctx }) {
             {r.date} · {r.time}　{r.status === 'running' && '正在处理 ' + r.current}
           </p>
           {r.logs.map((l, i) => (
-            <div className={cx('line log', l.error && 'error')} key={i}>
-              {l.error ? <AlertCircle size={15} /> : <CheckCircle2 size={15} />}
-              {l.name} · {l.message}
-            </div>
+            <RunLog key={i} ctx={ctx} run={r} log={l} />
           ))}
           <div className="line submit">
             {r.status !== 'running' && db[r.table]?.some((t) => t.id === r.target) && (
@@ -2021,6 +2068,10 @@ function App() {
       {popup &&
         (typeof popup === 'string' ? (
           <Chooser ctx={ctx} what={popup} />
+        ) : popup.review ? (
+          <Modal title={'查看公众号 · ' + popup.review.account.name} close={close}>
+            <WechatReview ctx={ctx} {...popup.review} />
+          </Modal>
         ) : popup.space ? (
           <Modal title={popup.parent ? '新建子文件夹' : spaceTitles[popup.space]} close={close}>
             <SpaceForm ctx={ctx} config={popup} />

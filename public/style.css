@@ -1786,3 +1786,12 @@ iframe {
   margin-top: 8px;
   font-size: 12px;
 }
+.log svg {
+  flex: none;
+}
+.wx-review .wx-results {
+  max-height: 48dvh;
+}
+.wx-review .field:first-child:empty {
+  display: none;
+}

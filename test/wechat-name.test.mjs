@@ -217,3 +217,55 @@ test('invalid or unavailable names cannot be saved, and manual verification can 
   await offline.action({ op: 'delete', table: 'tasks', row: original })
   assert(!offline.db.tasks.some((t) => t.id === id))
 })
+
+test('separates selected full articles from a limited source; isolated review and saved full text work', async () => {
+  const rss = wechatDefaults[0]
+  const path = dir()
+  let fetches = 0
+  const w = workspace(path, {
+    agent: async (input) => (input.includes('JSON') ? '["摘要"]' : '要点'),
+    download: async (url) => {
+      if (url === rss.url)
+        return {
+          url,
+          html: '<rss><item><title>更新的 Agent</title><link>https://mp.weixin.qq.com/s/rss1</link><pubDate>2026-08-05T00:00:00Z</pubDate><content>完整内容</content></item></rss>',
+        }
+      if (url === account.url) return { url, html: card() }
+      fetches++
+      return { url: 'https://mp.weixin.qq.com/mp/wappoc_appmsgcaptcha', html: '验证' }
+    },
+  })
+  const id = await w.action({
+    op: 'edit',
+    table: 'tasks',
+    row: { ...task, accounts: [rss, account], url: rss.url, query: 'agent', limit: 1 },
+  })
+  const { run, promise } = w.start('tasks', id)
+  await promise
+  assert.equal(run.status, 'partial')
+  assert.match(run.logs[0].message, /收录 1 篇全文/)
+  assert(!run.logs[0].message.includes(name))
+  assert.match(run.logs[0].notice, /微信要求验证.*匹配 1 篇，1 篇未进入最新 1 篇/)
+  assert.deepEqual(run.logs[0].review, [name])
+  const row = { accounts: [account], query: 'agent', limit: 10 }
+  const review = await w.action({ op: 'wechat-search', row })
+  const item = review.items[0]
+  assert.equal(item.partial, true)
+  await w.action({
+    op: 'wechat-save',
+    row: { ...item, partial: false, body: '全文含有未展示的词', html: '<p>全文含有未展示的词</p>' },
+  })
+  const fresh = workspace(path, {
+    download: async (url) => {
+      assert.equal(url, account.url)
+      return { url, html: card() }
+    },
+  })
+  const updated = await fresh.action({ op: 'wechat-search', row: { ...row, query: '未展示' } })
+  assert.equal(updated.items[0].body, '全文含有未展示的词')
+  assert.equal(updated.items[0].partial, false)
+  assert.equal(updated.warnings.length, 0)
+  assert.equal(fetches, 1)
+  assert.equal(fresh.db.tasks.find((t) => t.id === id).limit, 1)
+  assert.equal(fresh.db.digests[0].articles[0].account, rss.name)
+})

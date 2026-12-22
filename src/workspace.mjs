@@ -8,7 +8,16 @@ import { searchTopic, saveToken, xToken } from './x-topic.mjs'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, copyFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { dayKey, clock, matches, seed, topicURL, wechatResultURL, wechatArticleURL } from './data.mjs'
+import {
+  dayKey,
+  clock,
+  matches,
+  seed,
+  topicURL,
+  wechatSummary,
+  wechatResultURL,
+  wechatArticleURL,
+} from './data.mjs'
 import { collect, download, extract, web, parsers, staticPage } from './fetch.mjs'
 import { ask, summarize } from './agent.mjs'
 
@@ -81,7 +90,9 @@ export function validate(state) {
             str(r.date) &&
             str(r.time) &&
             str(r.status) &&
-            r.logs.every((l) => str(l.name) && str(l.message)),
+            r.logs.every(
+              (l) => str(l.name) && str(l.message) && (l.notice === undefined || str(l.notice))
+            ),
           '运行记录错误'
         )
       if (key === 'digests' || stored) {
@@ -119,8 +130,8 @@ export function workspace(dir, services = {}) {
   const media = mediaStore(dir, services.downloadImage)
   const agent = services.agent || ask
   const fetchPage = services.download || download
-  const wechat = wechatService(fetchPage)
   let db = existsSync(file) ? validate(JSON.parse(readFileSync(file, 'utf8'))) : seed()
+  const wechat = wechatService(fetchPage, (url) => db.archive.find((a) => a.url === url))
   const busy = new Set()
   const cache = new Map()
   function remember(id, body, layout) {
@@ -219,12 +230,19 @@ export function workspace(dir, services = {}) {
       try {
         let batch,
           warning = ''
+        const wechatLog = {}
         if (t.kind === 'wechat') {
-          ;({ batch, warning } = await wechat.run(t))
+          const result = await wechat.run(t)
+          batch = result.batch
+          warning = result.warning
+          wechatLog.taskId = t.id
+          if (result.review.length) wechatLog.review = result.review
           if (!batch.length) {
             run.logs.push({
               name: t.name,
-              message: '所选公众号近期没有匹配的文章' + (warning ? ' · ' + warning : ''),
+              ...wechatLog,
+              ...(warning ? { notice: warning } : {}),
+              message: warning ? '可检索内容中没有匹配的文章' : '所选公众号近期没有匹配的文章',
               error: !!warning,
             })
             continue
@@ -250,11 +268,21 @@ export function workspace(dir, services = {}) {
         }
         run.logs.push({
           name: t.name,
-          message: batch.length + ' 篇' + (warning ? ' · ' + warning : ''),
+          ...wechatLog,
+          ...(t.kind === 'wechat' && warning ? { notice: warning } : {}),
+          message:
+            t.kind === 'wechat'
+              ? wechatSummary(batch)
+              : batch.length + ' 篇' + (warning ? ' · ' + warning : ''),
           error: !!warning,
         })
       } catch (e) {
-        run.logs.push({ name: t.name, message: e.message, error: true })
+        run.logs.push({
+          name: t.name,
+          ...(t.kind === 'wechat' ? { taskId: t.id } : {}),
+          message: e.message,
+          error: true,
+        })
       }
     }
     run.current = '今日要点'

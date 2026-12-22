@@ -231,3 +231,20 @@ export function wechatNameIssue(input) {
     return '请填写公众号全名。微信文章链接可在「导入单篇」中使用'
   return ''
 }
+
+export function wechatSummary(items) {
+  const excerpts = items.filter((a) => a.partial).length
+  const counts = new Map()
+  for (const a of items) counts.set(a.account, (counts.get(a.account) || 0) + 1)
+  const totals = [
+    items.length > excerpts && items.length - excerpts + ' 篇全文',
+    excerpts && excerpts + ' 篇摘录',
+  ].filter(Boolean)
+  return (
+    '收录 ' +
+    totals.join('、') +
+    '（' +
+    [...counts].map(([name, n]) => name + ' ' + n + ' 篇').join('、') +
+    '）'
+  )
+}

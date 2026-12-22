@@ -71,7 +71,24 @@ export function useWechatName(accounts, act) {
   return { input, filter, find, candidate, invalid, checking, error, confirm, canSave, match }
 }
 
-export function WechatFields({ r, put, ctx, verification }) {
+export function WechatReview({ ctx, account, task }) {
+  const [r, set] = useState({ accounts: [account], query: task.query, topic: task.topic, limit: 10 })
+  const verification = useWechatName(r.accounts, ctx.act)
+  return (
+    <div className="wx-review">
+      <p>仅预览该账号当前的候选文章，最多 10 篇。清空关键词可查看其他文章，不影响原任务和简报。</p>
+      <WechatFields
+        ctx={ctx}
+        verification={verification}
+        r={r}
+        put={(key, value) => set((prev) => ({ ...prev, [key]: value }))}
+        review
+      />
+    </div>
+  )
+}
+
+export function WechatFields({ r, put, ctx, verification, review = false }) {
   const { input, filter, find, candidate, invalid, checking } = verification
   const [catalog, list] = useState(null),
     [issue, warn] = useState('')
@@ -81,6 +98,10 @@ export function WechatFields({ r, put, ctx, verification }) {
   const [preview, show] = useState(null)
   const { busy, error, request } = useRequest(ctx.act)
   useEffect(() => {
+    if (review) {
+      search()
+      return
+    }
     let current = true
     ctx
       .act({ op: 'wechat-directory' })
@@ -142,6 +163,7 @@ export function WechatFields({ r, put, ctx, verification }) {
           },
         })
         ctx.toast(savedMessage(info))
+        if (review) await search()
       }
     } catch (e) {
       report(e.message || String(e))
@@ -152,94 +174,98 @@ export function WechatFields({ r, put, ctx, verification }) {
   return (
     <div className="wx">
       <div className="field">
-        <strong>公众号 · 已选 {r.accounts.length} / 6</strong>
-        <div className="wx-tags">
-          {r.accounts.map((a) => (
-            <button
-              type="button"
-              className="chosen"
-              disabled={locked}
-              key={a.url}
-              onClick={() =>
-                put(
-                  'accounts',
-                  r.accounts.filter((b) => b.url !== a.url)
-                )
-              }
-              aria-label={'移除' + a.name}
-            >
-              {a.name} · {a.mode === 'name' ? '名称' : 'RSS'}
-              <X size={13} />
-            </button>
-          ))}
-        </div>
-        <div className="line">
-          <input
-            type="search"
-            ref={input}
-            aria-label="搜索公众号"
-            aria-invalid={!!(invalid || verification.error)}
-            aria-describedby="wx-name-hint"
-            placeholder="公众号全名，如甲子光年"
-            maxLength={100}
-            value={filter}
-            disabled={locked || r.accounts.length >= 6}
-            onChange={(e) => {
-              find(e.target.value)
-              report('')
-            }}
-            onKeyDown={enter}
-          />
-          <button
-            type="button"
-            className="btn primary"
-            disabled={disabled || !filter.trim()}
-            onClick={search}
-          >
-            {checking ? '核验中…' : '按名称抓取'}
-          </button>
-        </div>
-        <span role="status" id="wx-name-hint">
-          {verification.match &&
-          r.accounts.some(
-            (a) => a.mode === 'name' && accountKey(a.name) === accountKey(verification.match.name)
-          )
-            ? '已核对「' +
-              verification.match.name +
-              '」的署名，找到 ' +
-              verification.match.count +
-              ' 篇公开文章。'
-            : '回车抓取。拾页会在搜狗微信核对发布者署名，匹配后才会添加。'}
-        </span>
-        {(invalid || verification.error) && <p role="alert">{invalid || verification.error}</p>}
-        {!!options.length && (
-          <div className="wx-tags">
-            {options.map((a) => (
+        {!review && (
+          <>
+            <strong>公众号 · 已选 {r.accounts.length} / 6</strong>
+            <div className="wx-tags">
+              {r.accounts.map((a) => (
+                <button
+                  type="button"
+                  className="chosen"
+                  disabled={locked}
+                  key={a.url}
+                  onClick={() =>
+                    put(
+                      'accounts',
+                      r.accounts.filter((b) => b.url !== a.url)
+                    )
+                  }
+                  aria-label={'移除' + a.name}
+                >
+                  {a.name} · {a.mode === 'name' ? '名称' : 'RSS'}
+                  <X size={13} />
+                </button>
+              ))}
+            </div>
+            <div className="line">
+              <input
+                type="search"
+                ref={input}
+                aria-label="搜索公众号"
+                aria-invalid={!!(invalid || verification.error)}
+                aria-describedby="wx-name-hint"
+                placeholder="公众号全名，如甲子光年"
+                maxLength={100}
+                value={filter}
+                disabled={locked || r.accounts.length >= 6}
+                onChange={(e) => {
+                  find(e.target.value)
+                  report('')
+                }}
+                onKeyDown={enter}
+              />
               <button
                 type="button"
-                disabled={locked || r.accounts.length >= 6}
-                key={a.url}
-                onClick={() => {
-                  put('accounts', [...r.accounts, a])
-                  find('')
-                }}
+                className="btn primary"
+                disabled={disabled || !filter.trim()}
+                onClick={search}
               >
-                + {a.name} · RSS
+                {checking ? '核验中…' : '按名称抓取'}
               </button>
-            ))}
-          </div>
+            </div>
+            <span role="status" id="wx-name-hint">
+              {verification.match &&
+              r.accounts.some(
+                (a) => a.mode === 'name' && accountKey(a.name) === accountKey(verification.match.name)
+              )
+                ? '已核对「' +
+                  verification.match.name +
+                  '」的署名，找到 ' +
+                  verification.match.count +
+                  ' 篇公开文章。'
+                : '回车抓取。拾页会在搜狗微信核对发布者署名，匹配后才会添加。'}
+            </span>
+            {(invalid || verification.error) && <p role="alert">{invalid || verification.error}</p>}
+            {!!options.length && (
+              <div className="wx-tags">
+                {options.map((a) => (
+                  <button
+                    type="button"
+                    disabled={locked || r.accounts.length >= 6}
+                    key={a.url}
+                    onClick={() => {
+                      put('accounts', [...r.accounts, a])
+                      find('')
+                    }}
+                  >
+                    + {a.name} · RSS
+                  </button>
+                ))}
+              </div>
+            )}
+            <span>
+              {issue || (
+                <>
+                  也可选用{' '}
+                  <a href={wechatDirectory} target="_blank" rel="noreferrer">
+                    RSS 目录 ↗
+                  </a>{' '}
+                  中的账号获取近期全文。
+                </>
+              )}
+            </span>
+          </>
         )}
-        <span>
-          {issue || (
-            <>
-              也可选用{' '}
-              <a href={wechatDirectory} target="_blank" rel="noreferrer">
-                RSS 目录 ↗
-              </a>{' '}
-              中的账号获取近期全文。
-            </>
-          )}
-        </span>
         {bridge && (
           <div className="wx-tags">
             {(candidate ? [candidate] : r.accounts.filter((a) => a.mode === 'name')).map((a) => (
@@ -270,6 +296,7 @@ export function WechatFields({ r, put, ctx, verification }) {
           </button>
         </div>
         <span>本机匹配标题、正文或摘录。多个词用空格分隔，需全部命中。</span>
+        {busy && review && <span role="status">正在读取公众号文章…</span>}
         {error && <p role="alert">{error}</p>}
         {result && (
           <div className="wx-results" aria-live="polite">
@@ -287,7 +314,7 @@ export function WechatFields({ r, put, ctx, verification }) {
               const start = Math.max(0, item.body.toLowerCase().indexOf(term) - 60)
               return (
                 <div className="row" key={item.url}>
-                  <details>
+                  <details open={review && result.items.length === 1 ? true : undefined}>
                     <summary>
                       <small>
                         {item.account}{' '}

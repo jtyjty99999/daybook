@@ -111,7 +111,7 @@ export function feedArticles(html, account) {
   return results
 }
 
-export function wechatService(fetchPage) {
+export function wechatService(fetchPage, findSaved = () => null) {
   const cache = new Map()
   const originals = new Map()
   let verifyUntil = 0
@@ -177,6 +177,18 @@ export function wechatService(fetchPage) {
     return items.length
   }
   async function complete(item) {
+    // A manually verified full article is useful even while WeChat requires verification.
+    const saved = findSaved(item.url)
+    if (
+      saved &&
+      !saved.partial &&
+      saved.body &&
+      saved.account &&
+      accountKey(saved.account) === accountKey(item.account) &&
+      (!saved.published || !item.published || saved.published === item.published)
+    ) {
+      return { ...item, body: saved.body, layout: saved.layout, partial: false }
+    }
     if (Date.now() < verifyUntil && !cache.has(item.openUrl)) return item
     const full = await cached(item.openUrl, 600000, async () => {
       if (Date.now() < verifyUntil) return null
@@ -210,6 +222,8 @@ export function wechatService(fetchPage) {
     const terms = task.query.toLowerCase().split(/\s+/).filter(Boolean)
     const matched = new Map(),
       warnings = []
+    const limited = []
+    const review = new Set()
     let unavailable = 0
     const matches = (item) => {
       const text = (item.title + ' ' + item.body).toLowerCase()
@@ -220,11 +234,12 @@ export function wechatService(fetchPage) {
         const byName = account.mode === 'name'
         const list = byName ? await cards(account) : await feed(account)
         if (byName && !list.length) {
+          review.add(account.name)
           warnings.push(account.name + ' · 未找到署名匹配的公开文章，请核对公众号全名或稍后重试')
           continue
         }
         let hits = 0,
-          skipped = false,
+          skipped = 0,
           rejected = false
         for (const candidate of byName ? list.slice(0, 10) : list) {
           const item = byName ? await complete(candidate) : candidate
@@ -232,26 +247,40 @@ export function wechatService(fetchPage) {
             rejected = true
             continue
           }
-          if (item.partial) skipped = true
+          if (item.partial) skipped++
           if (!item.body || !matches(item) || matched.has(item.url)) continue
           if (byName) rememberLink(item)
           matched.set(item.url, item)
           if (byName && ++hits >= task.limit) break
         }
+        if (rejected || skipped) review.add(account.name)
         if (rejected) warnings.push(account.name + ' · 已跳过微信原文署名不一致的文章')
-        if (skipped)
-          warnings.push(account.name + ' · 微信需要验证或正文不可用，部分文章仅能检索标题和搜索摘录')
+        if (skipped) limited.push({ account, skipped, hits, verification: Date.now() < verifyUntil })
       } catch (e) {
+        if (account.mode === 'name') review.add(account.name)
         unavailable++
         warnings.push(account.name + ' · ' + e.message)
       }
     }
     if (unavailable === task.accounts.length) throw Error(warnings.join('；'))
     const items = [...matched.values()].sort((a, b) => b.published - a.published).slice(0, task.limit)
-    return { items, warnings }
+    for (const { account, skipped, hits, verification } of limited) {
+      const kept = items.filter((item) => accountKey(item.account) === accountKey(account.name)).length
+      const reason = verification ? '微信要求验证，' : '原文暂不可读，'
+      const result =
+        hits > kept
+          ? '匹配 ' + hits + ' 篇，' + (hits - kept) + ' 篇未进入最新 ' + task.limit + ' 篇'
+          : hits
+          ? '已选 ' + kept + ' 篇'
+          : terms.length
+          ? '可读内容未命中关键词'
+          : '未找到可读内容'
+      warnings.push(account.name + ' · ' + reason + skipped + ' 篇仅检索了标题和摘录。' + result)
+    }
+    return { items, warnings, review: [...review] }
   }
   async function run(task) {
-    const { items, warnings } = await search(task)
+    const { items, warnings, review } = await search(task)
     const batch = items.map(({ openUrl, ...a }) => ({
       ...a,
       id: randomUUID(),
@@ -259,7 +288,7 @@ export function wechatService(fetchPage) {
       task: task.name,
       topic: task.topic,
     }))
-    return { batch, warning: warnings.join('；') }
+    return { batch, warning: warnings.join('；'), review }
   }
   return {
     search,
