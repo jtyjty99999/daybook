@@ -75,7 +75,7 @@ export function changePersonal(db, op, id, row = {}) {
     return folder.id
   }
   if (op === 'folder-create') {
-    create(row.parentId, row.name)
+    return { next, folderId: create(row.parentId, row.name) }
   } else if (op === 'folder-rename' || op === 'folder-delete') {
     const i = next.folders.findIndex((f) => f.id === id)
     if (i < 0) throw Error('文件夹已不存在')
@@ -111,4 +111,20 @@ export function changePersonal(db, op, id, row = {}) {
     return { next, folderId }
   } else throw Error('不支持的个人空间操作')
   return { next }
+}
+
+// Build once per library refresh. Count nested articles even for folded branches.
+export function folderTree(folders, copies) {
+  const branch = (folder) => ({ folder, children: [], articles: [], count: 0 })
+  const root = branch(null)
+  const byId = new Map([['', root]])
+  for (const f of folders) byId.set(f.id, branch(f))
+  for (const f of folders) byId.get(f.parentId).children.push(byId.get(f.id))
+  for (const a of copies) byId.get(a.folderId).articles.push(a)
+  const queue = [root]
+  for (const node of queue) for (const child of node.children) queue.push(child)
+  for (const node of queue.reverse()) {
+    node.count = node.articles.length + node.children.reduce((sum, child) => sum + child.count, 0)
+  }
+  return root
 }

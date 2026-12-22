@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { workspace, validate } from '../src/workspace.mjs'
-import { folderPath } from '../src/personal.mjs'
+import { folderPath, folderTree } from '../src/personal.mjs'
 import { seed } from '../src/data.mjs'
 import { images } from '../src/article.mjs'
 
@@ -45,10 +45,10 @@ test('old backups get empty personal space without altering system entries', asy
 test('folder paths and validation survive restarts, invalid changes are atomic', async () => {
   const dir = temp(),
     w = workspace(dir)
-  await create(w, '   Notes  ')
-  const parent = w.db.folders[0].id
-  await create(w, 'Notes', parent)
-  const child = w.db.folders[0].id
+  const { folderId: parent } = await create(w, '   Notes  ')
+  assert.equal(parent, w.db.folders[0].id)
+  const { folderId: child } = await create(w, 'Notes', parent)
+  assert.equal(child, w.db.folders[0].id)
   await w.action({ op: 'folder-rename', id: parent, row: { name: '技术' } })
   assert.equal(folderPath(workspace(dir).db.folders, child), '个人空间 / 技术 / Notes')
   await assert.rejects(create(w, '  notes ', parent), /同名/)
@@ -119,4 +119,24 @@ test('moving and deleting personal articles and folder trees leaves originals an
   assert.deepEqual(w.db.copies, [])
   assert.deepEqual(w.db.archive, before)
   assert.deepEqual(w.media(images(before[0].layout)[0].asset).bytes, picture)
+})
+
+test('folder tree preserves sibling order, shows root copies and counts descendants only once', () => {
+  const folders = [
+    { id: 'nested', parentId: 'a' },
+    { id: 'b', parentId: '' },
+    { id: 'a', parentId: '' },
+    { id: 'deep', parentId: 'nested' },
+  ]
+  const copies = ['a', 'deep', 'nested', '', 'deep'].map((folderId, i) => ({ folderId, id: 'item' + i }))
+  const root = folderTree(folders, copies)
+  assert.equal(root.count, 5)
+  assert.deepEqual(root.articles, [copies[3]])
+  const [empty, a] = root.children
+  assert.equal(empty.folder.id, 'b')
+  assert.equal(empty.count, 0)
+  assert.equal(a.count, 4)
+  assert.equal(a.children[0].count, 3)
+  assert.deepEqual(a.children[0].children[0].articles, [copies[1], copies[4]])
+  assert.deepEqual(folderTree([], []).children, [])
 })

@@ -1,9 +1,12 @@
-import React, { useState } from 'react'
+import React, { useState, useMemo, useLayoutEffect, useRef } from 'react'
 import {
   Folder,
   FolderOpen,
   FolderPlus,
   ChevronRight,
+  ChevronDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Pencil,
   Trash2,
   Check,
@@ -12,9 +15,9 @@ import {
   FolderInput,
   CalendarDays,
 } from 'lucide-react'
-import { folderTrail, folderPath, subtree } from './personal.mjs'
+import { folderTree, folderTrail, folderPath, subtree } from './personal.mjs'
 
-export function SpaceTabs({ ctx, systemCount }) {
+export function SpaceTabs({ ctx, systemCount, tree }) {
   const { db, location, navigate } = ctx
   return (
     <div className="row toolbar space-tabs">
@@ -36,42 +39,122 @@ export function SpaceTabs({ ctx, systemCount }) {
           个人空间<span>{db.copies.length}</span>
         </button>
       </div>
+      {location !== null && db.folders.length > 0 && (
+        <div className="tree-tools line">
+          <button
+            disabled={!db.folders.some((f) => tree.closed.has(f.id))}
+            onClick={() => tree.fold(new Set())}
+          >
+            <ChevronsUpDown size={15} />
+            全部展开
+          </button>
+          <button
+            disabled={db.folders.every((f) => tree.closed.has(f.id))}
+            onClick={() => tree.fold(new Set(db.folders.map((f) => f.id)))}
+          >
+            <ChevronsDownUp size={15} />
+            全部收起
+          </button>
+        </div>
+      )}
     </div>
   )
 }
 
-export function PersonalSpace({ ctx, file }) {
-  const { db, location, navigate, modal } = ctx
-  const folders = db.folders.filter((f) => f.parentId === location)
-  const copies = db.copies.filter((a) => a.folderId === location)
-  const path = folderTrail(db.folders, location)
-  return (
-    <>
-      <div className="space-crumbs" aria-label="当前目录">
-        <button onClick={() => navigate('')}>个人空间</button>
-        {path.map((f) => (
-          <React.Fragment key={f.id}>
-            <ChevronRight size={15} />
-            <button onClick={() => navigate(f.id)}>{f.name}</button>
-          </React.Fragment>
-        ))}
-      </div>
-      {folders.length > 0 && (
-        <div className="space-grid">
-          {folders.map((f) => {
-            const count = db.copies.filter((c) => c.folderId === f.id).length
-            const children = db.folders.filter((c) => c.parentId === f.id).length
-            return (
-              <div key={f.id} className="space-folder">
-                <button className="space-open" onClick={() => navigate(f.id)}>
-                  <Folder size={27} />
-                  <span>
-                    <b>{f.name}</b>
-                    <small>
-                      {children > 0 ? children + ' 个文件夹 · ' : ''}
-                      {count} 篇文章
-                    </small>
-                  </span>
+export function usePersonalTree(db) {
+  const key = 'daybook:folded:' + db.dir
+  const [closed, setClosed] = useState(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(key) || '[]'))
+    } catch {
+      return new Set()
+    }
+  })
+  function fold(ids) {
+    const next = new Set(db.folders.filter((f) => ids.has(f.id)).map((f) => f.id))
+    setClosed(next)
+    try {
+      localStorage.setItem(key, JSON.stringify([...next]))
+    } catch {}
+  }
+  function toggle(id) {
+    const next = new Set(closed)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    fold(next)
+  }
+  return { closed, fold, toggle }
+}
+
+export function PersonalSpace({ ctx, file, tree }) {
+  const { db, navigate, modal, location } = ctx
+  const root = useMemo(() => folderTree(db.folders, db.copies), [db.folders, db.copies])
+  const container = useRef(null)
+  // Resolve after refresh so a freshly created destination is in the tree.
+  useLayoutEffect(() => {
+    if (!location.folderId && !location.sourceId) return
+    const { folderId, sourceId } = location
+    if (folderId && !db.folders.some((f) => f.id === folderId)) {
+      ctx.finishNavigation()
+      return
+    }
+    const path = folderTrail(db.folders, folderId)
+    if (path.some((f) => tree.closed.has(f.id))) {
+      const next = new Set(tree.closed)
+      path.forEach((f) => next.delete(f.id))
+      tree.fold(next)
+      return
+    }
+    const copy = sourceId && db.copies.find((a) => a.folderId === folderId && a.sourceId === sourceId)
+    const target = container.current?.querySelector(
+      copy ? '[data-copy="' + copy.id + '"]' : '[data-folder="' + folderId + '"]'
+    )
+    if (target) {
+      target.scrollIntoView({ block: 'nearest' })
+      target.querySelector('button')?.focus({ preventScroll: true })
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+        target.animate?.([{ backgroundColor: '#dcefe1' }, { backgroundColor: 'transparent' }], {
+          duration: 1600,
+        })
+    }
+    ctx.finishNavigation()
+  }, [location, tree.closed, root])
+  function contents(node) {
+    return (
+      <ul className="space-branch">
+        {node.children.map((child) => {
+          const f = child.folder
+          const expanded = !tree.closed.has(f.id)
+          const Icon = expanded ? FolderOpen : Folder
+          const Arrow = expanded ? ChevronDown : ChevronRight
+          const empty = !child.articles.length && !child.children.length
+          return (
+            <li key={'folder-' + f.id}>
+              <div className="tree-folder row" data-folder={f.id}>
+                <button
+                  type="button"
+                  className="tree-toggle"
+                  aria-expanded={expanded}
+                  onClick={() => tree.toggle(f.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                      e.preventDefault()
+                      if ((e.key === 'ArrowRight') !== expanded) tree.toggle(f.id)
+                    }
+                  }}
+                >
+                  <Arrow size={15} />
+                  <Icon size={17} />
+                  <b title={f.name}>{f.name}</b>
+                  <small title="含子文件夹中的文章">{child.count} 篇</small>
+                </button>
+                <button
+                  className="btn ghost"
+                  title="新建子文件夹"
+                  aria-label={'新建子文件夹 ' + f.name}
+                  onClick={() => modal({ space: 'folder-create', parent: f })}
+                >
+                  <FolderPlus size={16} />
                 </button>
                 <button
                   className="btn ghost"
@@ -90,32 +173,36 @@ export function PersonalSpace({ ctx, file }) {
                   <Trash2 size={15} />
                 </button>
               </div>
-            )
-          })}
-        </div>
-      )}
-      {copies.length > 0 && (
-        <section className="space-articles">
-          <h2>
-            文章 <small>{copies.length}</small>
-          </h2>
-          {copies.map(file)}
-        </section>
-      )}
-      {!folders.length && !copies.length && (
-        <div className="space-empty blank">
-          <span>
-            <FolderOpen size={32} strokeWidth={1.6} />
-          </span>
-          <h3>{location ? '文件夹还是空的' : '把值得重读的文章放在一起'}</h3>
-          <p>在系统空间找到已存档的文章，点击「复制到个人空间」。</p>
-          <button className="btn" onClick={() => navigate(null)}>
-            <BookOpen size={16} />
-            浏览系统空间
-          </button>
-        </div>
-      )}
-    </>
+              {expanded && !empty && contents(child)}
+            </li>
+          )
+        })}
+        {node.articles.map((a) => (
+          <li key={'copy-' + a.id} data-copy={a.id}>
+            {file(a)}
+          </li>
+        ))}
+      </ul>
+    )
+  }
+  if (!root.count && !root.children.length)
+    return (
+      <div className="space-empty blank">
+        <span>
+          <FolderOpen size={32} strokeWidth={1.6} />
+        </span>
+        <h3>把值得重读的文章放在一起</h3>
+        <p>在系统空间找到已存档的文章，点击「复制到个人空间」。</p>
+        <button className="btn" onClick={() => navigate(null)}>
+          <BookOpen size={16} />
+          浏览系统空间
+        </button>
+      </div>
+    )
+  return (
+    <section className="space-tree" ref={container} aria-label="个人空间目录">
+      {contents(root)}
+    </section>
   )
 }
 
@@ -161,7 +248,7 @@ export const spaceTitles = {
   'copy-remove': '删除副本',
 }
 export function SpaceForm({ ctx, config }) {
-  const { db, act, location, close, toast, navigate } = ctx
+  const { db, act, close, toast, navigate } = ctx
   const { space: op, item } = config
   const moving = op === 'copy-move',
     choosing = moving || op === 'article-copy'
@@ -194,15 +281,16 @@ export function SpaceForm({ ctx, config }) {
       ? { folderId: destination, ...(creating ? { newName: name } : {}) }
       : tree
       ? { folderCount: tree.ids.size, copyCount: tree.copies.length }
-      : { parentId: location, name }
+      : { parentId: config.parent?.id || '', name }
     try {
       const response = await act({ op, id: item?.id, row })
       if (!response) return
       close()
       if (choosing) {
-        navigate(response.result.folderId)
+        navigate(response.result.folderId, moving ? item.sourceId : item.id)
         toast(moving ? '已移动到目标文件夹' : '已复制到个人空间')
-      } else
+      } else {
+        if (op === 'folder-create') navigate(response.result.folderId)
         toast(
           {
             'folder-create': '已新建文件夹',
@@ -211,6 +299,7 @@ export function SpaceForm({ ctx, config }) {
             'copy-remove': '已删除副本',
           }[op]
         )
+      }
     } catch (e) {
       fail(e.message)
     } finally {
@@ -261,6 +350,12 @@ export function SpaceForm({ ctx, config }) {
             </p>
           )}
         </>
+      )}
+      {op === 'folder-create' && (
+        <div className="space-title">
+          <Folder size={16} />
+          <span>{folderPath(db.folders, config.parent?.id || '')}</span>
+        </div>
       )}
       {needsName && (
         <label className="field">

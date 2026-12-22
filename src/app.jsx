@@ -1,4 +1,11 @@
-import { SpaceTabs, PersonalSpace, SpaceForm, ArticleActions, spaceTitles } from './personal.jsx'
+import {
+  SpaceTabs,
+  usePersonalTree,
+  PersonalSpace,
+  SpaceForm,
+  ArticleActions,
+  spaceTitles,
+} from './personal.jsx'
 import { folderPath } from './personal.mjs'
 import { ArchivedArticle, savedMessage } from './archive.jsx'
 import { WechatFields, WechatImport } from './wechat.jsx'
@@ -1179,6 +1186,7 @@ function digestText(d, db) {
 }
 function LibraryPage({ ctx }) {
   const { db, open, showDigest, write, location } = ctx
+  const tree = usePersonalTree(db)
   const rows = [...db.digests, ...db.archive, ...db.drafts]
   const dates = [...new Set(rows.map((r) => r.date))].sort().reverse()
   function file(r) {
@@ -1198,7 +1206,7 @@ function LibraryPage({ ctx }) {
         >
           <Icon size={16} />
           <span>
-            <span>{title}</span>
+            <span title={title}>{title}</span>
             {r.sourceId && (
               <small>
                 {r.account || r.task} · {r.copiedOn} 复制
@@ -1243,7 +1251,7 @@ function LibraryPage({ ctx }) {
         sub={
           location === null
             ? '按日期浏览简报、稿件和已存档的文章。'
-            : '用文件夹整理文章副本，系统空间保留原文。'
+            : '点击目录名展开或收起，用旁边的加号新建子目录。'
         }
       >
         {location !== null && (
@@ -1255,9 +1263,9 @@ function LibraryPage({ ctx }) {
           搜索
         </Btn>
       </Header>
-      <SpaceTabs ctx={ctx} systemCount={rows.length} />
+      <SpaceTabs ctx={ctx} systemCount={rows.length} tree={tree} />
       {location !== null ? (
-        <PersonalSpace ctx={ctx} file={file} />
+        <PersonalSpace ctx={ctx} file={file} tree={tree} />
       ) : (
         <>
           {!dates.length && <Blank title="暂无资料" />}
@@ -1659,7 +1667,7 @@ function Chooser({ ctx, what }) {
                     folderPath(db.folders, a.folderId),
                     () => {
                       go('library')
-                      ctx.navigate(a.folderId)
+                      ctx.navigate(a.folderId, a.sourceId)
                       open(a, true)
                     },
                   ]),
@@ -1826,6 +1834,7 @@ function App() {
   }
   function back() {
     read(null)
+    if (space?.sourceId) return
     requestAnimationFrame(() => {
       if (scroll.current) scroll.current.scrollTop = prior.current || 0
     })
@@ -1858,10 +1867,13 @@ function App() {
     work((w) => w.filter((x) => x !== a.id))
   }
   const ctx = {
-    location: space && !db.folders.some((f) => f.id === space) ? '' : space,
-    navigate(id) {
-      setSpace(id)
-      if (scroll.current) scroll.current.scrollTop = 0
+    location: space,
+    finishNavigation() {
+      setSpace({})
+    },
+    navigate(folderId, sourceId) {
+      setSpace(folderId === null ? null : { folderId, sourceId })
+      if (!folderId && !sourceId && scroll.current) scroll.current.scrollTop = 0
     },
     db,
     modal,
@@ -1983,7 +1995,7 @@ function App() {
         (typeof popup === 'string' ? (
           <Chooser ctx={ctx} what={popup} />
         ) : popup.space ? (
-          <Modal title={spaceTitles[popup.space]} close={close}>
+          <Modal title={popup.parent ? '新建子文件夹' : spaceTitles[popup.space]} close={close}>
             <SpaceForm ctx={ctx} config={popup} />
           </Modal>
         ) : popup.filename ? (
