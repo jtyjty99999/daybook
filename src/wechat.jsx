@@ -3,6 +3,9 @@ import React, { useState, useEffect, useRef } from 'react'
 import { Search, Bookmark, Check, X, LoaderCircle, ExternalLink } from 'lucide-react'
 import {
   accountKey,
+  extraSearches,
+  titleKey,
+  titleFragment,
   wechatByName,
   wechatNameIssue,
   wechatDefaults,
@@ -34,6 +37,11 @@ export function useWechatName(accounts, act) {
   const [error, fail] = useState('')
   const input = useRef(null)
   const [match, matched] = useState(null)
+  const [pending, change] = useState({})
+  function configure(patch) {
+    fail('')
+    change((prev) => ({ ...prev, ...patch }))
+  }
   const name = filter.trim()
   const invalid =
     name &&
@@ -41,8 +49,9 @@ export function useWechatName(accounts, act) {
       (accounts.some((a) => accountKey(a.name) === accountKey(name))
         ? '这个公众号已经选过了，请清空输入或换一个名称'
         : ''))
-  const candidate = name && !invalid ? wechatByName(name) : null
+  const candidate = name && !invalid ? { ...wechatByName(name), ...pending } : null
   function find(text) {
+    change({})
     setFilter(text)
     if (text) matched(null)
     fail('')
@@ -68,7 +77,7 @@ export function useWechatName(accounts, act) {
     }
   }
   const canSave = !checking && !invalid && !error && !!(accounts.length || candidate)
-  return { input, filter, find, candidate, invalid, checking, error, confirm, canSave, match }
+  return { input, filter, find, configure, candidate, invalid, checking, error, confirm, canSave, match }
 }
 
 export function WechatReview({ ctx, account, task }) {
@@ -85,6 +94,105 @@ export function WechatReview({ ctx, account, task }) {
         review
       />
     </div>
+  )
+}
+
+function MoreSources({ account, update, locked, review, bridge, capture, report, remaining }) {
+  const [suggestions, setSuggestions] = useState([])
+  const words = extraSearches(account)
+  async function pick() {
+    capture(true)
+    report('')
+    try {
+      const titles = await bridge.postMessage({ action: 'titles', account: account.name })
+      if (!titles.length) return
+      const seen = new Set()
+      setSuggestions(
+        titles.filter((t) => {
+          const key = titleKey(t).slice(0, 18)
+          if (!key || seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
+      )
+    } catch (e) {
+      report(e.message || String(e))
+    } finally {
+      capture(false)
+    }
+  }
+  return (
+    <details className="wx-more">
+      <summary>
+        补搜与本机订阅 · {account.name}
+        {words.length ? ' · ' + words.length + ' 个补搜词' : ''}
+        {account.localFeed ? ' · WechRss' : ''}
+      </summary>
+      <p>
+        补搜词会随公众号名发给搜狗微信。每行一个标题片段，每个任务最多 5 个。
+        {review ? '仅用于本次预览。' : '保存后定时抓取也会使用。'}
+      </p>
+      <textarea
+        aria-label={account.name + ' 补搜词'}
+        rows={2}
+        maxLength={500}
+        placeholder={'例如 携手魔搭\n128 项优化'}
+        value={account.supplement || ''}
+        disabled={locked}
+        onChange={(e) => update({ supplement: e.target.value })}
+      />
+      {bridge && (
+        <>
+          <div className="wx-tags">
+            <button type="button" disabled={locked} onClick={pick}>
+              从截图选标题
+            </button>
+            <span>仅本机识别，点击候选加入补搜词，可修改。</span>
+          </div>
+          {!!suggestions.length && (
+            <div className="wx-tags">
+              {suggestions.map((title) => {
+                const phrase = titleFragment(title, account.name)
+                const included = words.includes(phrase)
+                return (
+                  <button
+                    type="button"
+                    disabled={locked || !phrase || (!included && remaining <= 0)}
+                    key={title}
+                    className={included ? 'chosen' : ''}
+                    onClick={() =>
+                      update({
+                        supplement: (included
+                          ? words.filter((t) => t !== phrase)
+                          : [...words, phrase]
+                        ).join('\n'),
+                      })
+                    }
+                  >
+                    {included ? '✓ ' : '+ '}
+                    {title}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </>
+      )}
+      <p>
+        已有{' '}
+        <a href="https://github.com/johamwon/wechrss" target="_blank" rel="noreferrer">
+          WechRss ↗
+        </a>{' '}
+        可粘贴默认端口的单号订阅地址。仍会在搜狗微信查询账号名。
+      </p>
+      <input
+        aria-label={account.name + ' 本机订阅地址'}
+        placeholder="http://127.0.0.1:8080/feeds/1.xml"
+        disabled={locked}
+        value={account.localFeed || ''}
+        onChange={(e) => update({ localFeed: e.target.value.trim() })}
+      />
+    </details>
   )
 }
 
@@ -119,6 +227,7 @@ export function WechatFields({ r, put, ctx, verification, review = false }) {
   const options = (filter.trim() ? catalog || wechatDefaults : wechatDefaults)
     .filter((a) => !selected(a) && accountKey(a.name).includes(accountKey(filter)))
     .slice(0, 6)
+  const named = candidate ? [candidate] : r.accounts.filter((a) => a.mode === 'name')
   const signature = (accounts) => JSON.stringify([accounts, r.query, r.limit])
   const result = !filter.trim() && preview?.signature === signature(r.accounts) ? preview : null
   const locked = busy || capturing || checking
@@ -230,10 +339,10 @@ export function WechatFields({ r, put, ctx, verification, review = false }) {
               )
                 ? '已核对「' +
                   verification.match.name +
-                  '」的署名，找到 ' +
+                  '」，核验来源中找到 ' +
                   verification.match.count +
-                  ' 篇公开文章。'
-                : '回车抓取。拾页会在搜狗微信核对发布者署名，匹配后才会添加。'}
+                  ' 篇文章。'
+                : '回车抓取。拾页会核对搜狗微信的发布者或本机订阅的频道名。'}
             </span>
             {(invalid || verification.error) && <p role="alert">{invalid || verification.error}</p>}
             {!!options.length && (
@@ -268,7 +377,7 @@ export function WechatFields({ r, put, ctx, verification, review = false }) {
         )}
         {bridge && (
           <div className="wx-tags">
-            {(candidate ? [candidate] : r.accounts.filter((a) => a.mode === 'name')).map((a) => (
+            {named.map((a) => (
               <button key={a.url} type="button" disabled={disabled} onClick={() => extract(a)}>
                 <ExternalLink size={13} />
                 打开搜索页提取 · {a.name}
@@ -276,6 +385,30 @@ export function WechatFields({ r, put, ctx, verification, review = false }) {
             ))}
           </div>
         )}
+        {named.map((a) => (
+          <MoreSources
+            key={a.url}
+            account={a}
+            review={review}
+            locked={locked}
+            bridge={bridge}
+            capture={capture}
+            report={report}
+            remaining={
+              5 -
+              r.accounts.flatMap(extraSearches).length -
+              (candidate ? extraSearches(candidate).length : 0)
+            }
+            update={(patch) =>
+              candidate
+                ? verification.configure(patch)
+                : put(
+                    'accounts',
+                    r.accounts.map((b) => (b.url === a.url ? { ...b, ...patch } : b))
+                  )
+            }
+          />
+        ))}
         {captureError && <p role="alert">{captureError}</p>}
       </div>
       <div className="field">
@@ -300,12 +433,40 @@ export function WechatFields({ r, put, ctx, verification, review = false }) {
         {error && <p role="alert">{error}</p>}
         {result && (
           <div className="wx-results" aria-live="polite">
+            {result.coverage?.map((c) => (
+              <p key={c.account}>
+                {c.account} · 去重后共 {c.count} 条候选
+                {!!c.missing.length &&
+                  '。未找到含「' + c.missing.join('」「') + '」的标题，可缩短补搜词或导入单篇。'}
+              </p>
+            ))}
+            {result.headlines?.map((h) => (
+              <p key={h.url}>
+                仅标题 ·{' '}
+                <a href={h.openUrl} target="_blank" rel="noreferrer">
+                  {h.title} ↗
+                </a>
+                （未计入简报）
+                {bridge && (
+                  <button
+                    type="button"
+                    className="btn wx-capture"
+                    disabled={locked}
+                    onClick={() => extract(h)}
+                  >
+                    打开网页提取并存档全文
+                  </button>
+                )}
+              </p>
+            ))}
             {result.warnings.map((w) => (
               <p role="alert" key={w}>
                 {w}
               </p>
             ))}
-            {!result.items.length && <p>近期没有匹配的文章，试试减少关键词或更换公众号。</p>}
+            {!result.items.length && !result.headlines?.length && (
+              <p>近期没有匹配的文章，试试减少关键词或更换公众号。</p>
+            )}
             {result.items.map((item) => {
               const saved = ctx.db.archive.find((a) => a.url === item.url)
               const upgrade = saved?.partial && !item.partial

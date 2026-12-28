@@ -1,3 +1,4 @@
+import { distinctArticles } from './identity.mjs'
 import {
   SpaceTabs,
   usePersonalTree,
@@ -270,7 +271,7 @@ function Digest({ ctx, topic }) {
   const list = db.lists.find((l) => l.id === digest?.listId) || db.lists[0]
   const log = db.runs.find((r) => r.id === digest?.runId)
   const articles = topic
-    ? db.digests.flatMap((d) => d.articles.filter((a) => a.topic === topic.id))
+    ? distinctArticles(db.digests.flatMap((d) => d.articles.filter((a) => a.topic === topic.id)))
     : digest?.articles || []
   const groups = [...new Set(articles.map((a) => a.topic))]
   const tabs = {
@@ -1476,13 +1477,11 @@ function Writer({ ctx, draft }) {
               ))}
             </optgroup>
           )}
-          {[...db.archive, ...db.digests.flatMap((d) => d.articles).filter((a) => !saved(db, a))].map(
-            (a) => (
-              <option key={a.id} value={a.id}>
-                {a.title}
-              </option>
-            )
-          )}
+          {distinctArticles([...db.archive, ...db.digests.flatMap((d) => d.articles)]).map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.title}
+            </option>
+          ))}
         </select>
         <input
           placeholder="给 Claude 的写作要求，如整理提纲"
@@ -1765,7 +1764,7 @@ function Chooser({ ctx, what }) {
                 ...db.drafts
                   .filter((d) => match(d.name, d.body))
                   .map((d) => [d.name, '稿件', () => write(null, d)]),
-                ...[...db.archive, ...db.digests.flatMap((d) => d.articles).filter((a) => !saved(db, a))]
+                ...distinctArticles([...db.archive, ...db.digests.flatMap((d) => d.articles)])
                   .filter((a) =>
                     match(a.title, a.task, a.summary, a.body, a.ai, a.account, a.wechatText)
                   )

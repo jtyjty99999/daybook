@@ -1795,3 +1795,28 @@ iframe {
 .wx-review .field:first-child:empty {
   display: none;
 }
+.wx-more {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border: 1px solid #dfe8e2;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.wx-more summary {
+  color: var(--green);
+  cursor: pointer;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.wx-more p {
+  margin: 8px 0 5px;
+}
+.wx-more .wx-tags {
+  align-items: center;
+}
+.wx-more button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}

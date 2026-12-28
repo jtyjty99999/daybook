@@ -28,6 +28,26 @@ function articleLink(raw) {
   return wechatArticleURL(url)
 }
 
+// A relative result should sort above last week's absolute dates. Resolve to
+// Beijing calendar days, independent of the time zone of the viewer.
+export function publicationDate(raw, now = Date.now()) {
+  const text = raw.trim()
+  const today = Math.floor((now + 28800000) / 86400000) * 86400000
+  const relative = text.match(/^(\d+)\s*(分钟|小时|天)前$/)
+  if (relative) {
+    const elapsed = Number(relative[1]) * { 分钟: 60000, 小时: 3600000, 天: 86400000 }[relative[2]]
+    return Math.floor((now - elapsed + 28800000) / 86400000) * 86400000
+  }
+  if (/^(今天|刚刚)/.test(text)) return today
+  if (text.startsWith('昨天')) return today - 86400000
+  const date = text.match(/^(?:(\d{4})[年.\/-])?(\d{1,2})[月.\/-](\d{1,2})日?$/)
+  if (!date) return Date.parse(text) || 0
+  const year = Number(date[1]) || new Date(today).getUTCFullYear()
+  let stamp = Date.UTC(year, Number(date[2]) - 1, Number(date[3]))
+  if (!date[1] && stamp > today) stamp = Date.UTC(year - 1, Number(date[2]) - 1, Number(date[3]))
+  return stamp <= today ? stamp : 0
+}
+
 export function searchCards(html, name) {
   const $ = load(html)
   const cards = $('article.result-card, .news-list li')
@@ -48,7 +68,7 @@ export function searchCards(html, name) {
     if (!title) continue
     const body = row.find('a[data-log*="summary"], .txt-info').first().text().trim().slice(0, 2000)
     const date = meta.last().text().trim()
-    const published = Date.parse(date) || 0
+    const published = publicationDate(date)
     let openUrl
     try {
       openUrl = articleLink(link.attr('href'))

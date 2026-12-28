@@ -19,6 +19,8 @@ import {
   wechatArticleURL,
 } from './data.mjs'
 import { collect, download, extract, web, parsers, staticPage } from './fetch.mjs'
+import { recentSearches } from './wechat-recent.mjs'
+import { articleHistory } from './freshness.mjs'
 import { ask, summarize } from './agent.mjs'
 
 function ensure(ok, msg) {
@@ -131,8 +133,14 @@ export function workspace(dir, services = {}) {
   const agent = services.agent || ask
   const fetchPage = services.download || download
   let db = existsSync(file) ? validate(JSON.parse(readFileSync(file, 'utf8'))) : seed()
-  const wechat = wechatService(fetchPage, (url) => db.archive.find((a) => a.url === url))
+  const wechat = wechatService(
+    fetchPage,
+    (url) => db.archive.find((a) => a.url === url),
+    services.readWechatFeed,
+    recentSearches(dir)
+  )
   const busy = new Set()
+  const pendingTasks = new Map()
   const cache = new Map()
   function remember(id, body, layout) {
     cache.set(id, { body, layout })
@@ -211,15 +219,21 @@ export function workspace(dir, services = {}) {
     db.runs.unshift(run)
     busy.add(id)
     save()
-    const promise = execute(run, tasks)
+    // Concurrent list and standalone triggers sharing a task must see each
+    // other's committed articles before selecting a new batch.
+    const prior = tasks.map((t) => pendingTasks.get(t.id)).filter(Boolean)
+    const work = prior.length ? Promise.all(prior).then(() => execute(run, tasks)) : execute(run, tasks)
+    const promise = work
       .catch((err) => {
         run.status = 'failed'
         run.logs.push({ name: run.name, message: err.message, error: true })
       })
       .finally(() => {
+        for (const t of tasks) if (pendingTasks.get(t.id) === promise) pendingTasks.delete(t.id)
         busy.delete(id)
         save()
       })
+    for (const t of tasks) pendingTasks.set(t.id, promise)
     return { run, promise }
   }
   async function execute(run, tasks) {
@@ -230,28 +244,41 @@ export function workspace(dir, services = {}) {
       try {
         let batch,
           warning = ''
+        const history = articleHistory(db.digests, run.target, t, articles, run.date)
         const wechatLog = {}
+        let checked = []
         if (t.kind === 'wechat') {
-          const result = await wechat.run(t)
+          const result = await wechat.run(t, history)
           batch = result.batch
+          checked = result.checked
           warning = result.warning
           wechatLog.taskId = t.id
           if (result.review.length) wechatLog.review = result.review
-          if (!batch.length) {
-            run.logs.push({
-              name: t.name,
-              ...wechatLog,
-              ...(warning ? { notice: warning } : {}),
-              message: warning ? '可检索内容中没有匹配的文章' : '所选公众号近期没有匹配的文章',
-              error: !!warning,
-            })
-            continue
-          }
-        } else
-          batch =
-            t.kind === 'x-topic'
-              ? await searchTopic(t, xToken(dir), services.xRequest)
-              : await (services.collect || collect)(t)
+        } else if (t.kind === 'x-topic') {
+          batch = await searchTopic(t, xToken(dir), services.xRequest, Date.now(), history)
+        } else {
+          batch = services.collect ? await services.collect(t) : await collect(t, fetchPage, history)
+        }
+        batch = batch.filter((a) => {
+          if (history.skip(a)) return false
+          history.remember(a)
+          return true
+        })
+        const skipped = history.summary()
+        if (!batch.length) {
+          run.logs.push({
+            name: t.name,
+            ...wechatLog,
+            ...(warning ? { notice: warning } : {}),
+            message: skipped
+              ? ['未发现新文章，' + skipped, ...checked].join(' · ')
+              : warning
+              ? '可检索内容中没有匹配的文章'
+              : '所选公众号近期没有匹配的文章',
+            error: !!warning,
+          })
+          continue
+        }
         try {
           await summarize(batch, t.prompt, agent)
         } catch (e) {
@@ -270,10 +297,14 @@ export function workspace(dir, services = {}) {
           name: t.name,
           ...wechatLog,
           ...(t.kind === 'wechat' && warning ? { notice: warning } : {}),
-          message:
+          message: [
             t.kind === 'wechat'
               ? wechatSummary(batch)
               : batch.length + ' 篇' + (warning ? ' · ' + warning : ''),
+            skipped,
+          ]
+            .filter(Boolean)
+            .join(' · '),
           error: !!warning,
         })
       } catch (e) {
@@ -318,7 +349,7 @@ export function workspace(dir, services = {}) {
         lead:
           lead ||
           (!articles.length && run.status === 'done'
-            ? '所选公众号近期没有匹配的文章。'
+            ? '本次未发现符合条件的新文章。'
             : '本次没有抓到可阅读的文章，请查看运行记录。'),
         runId: run.id,
       })
@@ -517,7 +548,12 @@ export function workspace(dir, services = {}) {
         if (account.mode !== 'name') continue
         if (
           previous?.kind === 'wechat' &&
-          previous.accounts.some((a) => a.mode === 'name' && a.url === account.url)
+          previous.accounts.some(
+            (a) =>
+              a.mode === 'name' &&
+              a.url === account.url &&
+              (!account.localFeed || account.localFeed === a.localFeed)
+          )
         )
           continue
         await wechat.verify(account)

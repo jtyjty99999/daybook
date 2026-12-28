@@ -1,9 +1,13 @@
 import { articleLayout, articleText } from './article.mjs'
 import { load } from 'cheerio'
 import { randomUUID } from 'node:crypto'
+import { localCards, mergeCards, readLocalFeed } from './wechat-sources.mjs'
 import { searchCards, canonicalArticle } from './wechat-search.mjs'
 import {
   accountKey,
+  extraSearches,
+  localWechatFeed,
+  titleKey,
   wechatByName,
   wechatNameIssue,
   wechatDefaults,
@@ -34,6 +38,24 @@ export function checkSearch({ accounts, query, limit }) {
     )
   )
     throw Error('请选择 1 至 6 个不同的微信公众号')
+  for (const a of accounts) {
+    if (
+      a.localFeed !== undefined &&
+      (a.mode !== 'name' ||
+        typeof a.localFeed !== 'string' ||
+        (a.localFeed && !localWechatFeed.test(a.localFeed)))
+    )
+      throw Error('请填写本机 WechRss 的单号订阅地址，如 http://127.0.0.1:8080/feeds/1.xml')
+    if (
+      a.supplement !== undefined &&
+      (a.mode !== 'name' ||
+        typeof a.supplement !== 'string' ||
+        a.supplement.length > 500 ||
+        extraSearches(a).some((t) => t.length > 80 || !titleKey(t) || /[\p{Cc}\p{Cf}]/u.test(t)))
+    )
+      throw Error('补搜词每行限 80 字，请输入有效标题片段')
+  }
+  if (accounts.flatMap(extraSearches).length > 5) throw Error('每个任务最多填写 5 个补搜词')
   if (
     typeof query !== 'string' ||
     query.length > 120 ||
@@ -111,12 +133,12 @@ export function feedArticles(html, account) {
   return results
 }
 
-export function wechatService(fetchPage, findSaved = () => null) {
+export function wechatService(fetchPage, findSaved = () => null, readFeed = readLocalFeed, recent) {
   const cache = new Map()
   const originals = new Map()
   let verifyUntil = 0
   function rememberLink(item) {
-    if (item.url === item.openUrl) return
+    if (!item.openUrl || item.url === item.openUrl) return
     if (originals.size >= 100) originals.delete(originals.keys().next().value)
     originals.set(item.url, { until: Date.now() + 600000, url: item.openUrl })
   }
@@ -141,6 +163,79 @@ export function wechatService(fetchPage, findSaved = () => null) {
   const parsed = (url, ttl, parse) => cached(url, ttl, async () => parse((await fetchPage(url)).html))
   const feed = (account) => parsed(account.url, 600000, (html) => feedArticles(html, account.name))
   const cards = (account) => parsed(account.url, 600000, (html) => searchCards(html, account.name))
+  const local = (a) =>
+    cached(a.localFeed + ':' + a.name, 60000, async () => {
+      let xml
+      try {
+        xml = await readFeed(a.localFeed)
+      } catch {
+        throw Error('无法读取本机 WechRss，请检查服务和订阅地址')
+      }
+      return localCards(xml, a.name)
+    })
+  async function discover(account, warnings, review, coverage, history) {
+    const results = []
+    const problems = []
+    let succeeded = false
+    if (account.localFeed) {
+      try {
+        results.push(...(await local(account)))
+        succeeded = true
+      } catch (e) {
+        problems.push(e.message)
+      }
+    }
+    const words = extraSearches(account)
+    const queries = ['', ...words]
+    const previous = history?.newest(account.name)
+    const month = history?.date?.replace(
+      /^(\d+)-(\d+)-\d+$/,
+      (_, year, m) => year + '年' + Number(m) + '月'
+    )
+    // Only broaden stale results on repeat runs. Never send the local keyword.
+    if (previous && month && !words.includes(month)) queries.push(month)
+    for (const word of queries) {
+      if (
+        word === month &&
+        !words.includes(word) &&
+        (problems.length || results.some((a) => a.published > previous))
+      )
+        break
+      try {
+        if (!word) results.push(...(await cards(account)))
+        else {
+          const url = wechatByName(account.name + ' ' + word).url
+          // A compound query may also be the full name of a different publisher.
+          results.push(
+            ...(await cached(JSON.stringify([account.name, url]), 600000, async () =>
+              searchCards((await fetchPage(url)).html, account.name)
+            ))
+          )
+        }
+        succeeded = true
+      } catch (e) {
+        problems.push((word ? '补搜「' + word + '」' : '按名称搜索') + '失败，' + e.message)
+        if (/验证|HTTP (403|429)/.test(e.message)) break
+      }
+    }
+    if (history && recent) {
+      const saved = recent.update(account.name, results)
+      results.push(...saved)
+    }
+    if (!succeeded && !results.length) throw Error(problems.join('；'))
+    if (problems.length) {
+      review.add(account.name)
+      warnings.push(account.name + ' · ' + problems.join('；'))
+    }
+    const list = mergeCards(results)
+    if (words.length || account.localFeed) {
+      const missing = words.filter(
+        (w) => !list.some((item) => titleKey(item.title).includes(titleKey(w)))
+      )
+      coverage.push({ account: account.name, count: list.length, missing })
+    }
+    return list
+  }
   // Check the publisher independently of optional article filters and full-text access.
   async function verify(account) {
     checkSearch({ accounts: [account], query: '', limit: 1 })
@@ -149,13 +244,13 @@ export function wechatService(fetchPage, findSaved = () => null) {
     if (issue) throw Error(issue)
     let results
     try {
-      results = await cards(account)
+      results = account.localFeed ? await local(account) : await cards(account)
     } catch (e) {
       throw Error(
         '暂时无法核验「' +
           account.name +
           '」。' +
-          (e.message.includes('搜狗') ? e.message : '请检查网络后重试，或在 Mac 版打开搜索页提取')
+          (/搜狗|WechRss/.test(e.message) ? e.message : '请检查网络后重试，或在 Mac 版打开搜索页提取')
       )
     }
     if (!results.length) {
@@ -176,7 +271,7 @@ export function wechatService(fetchPage, findSaved = () => null) {
     if (cache.size > 16) cache.delete(cache.keys().next().value)
     return items.length
   }
-  async function complete(item) {
+  async function complete(item, allowFetch) {
     // A manually verified full article is useful even while WeChat requires verification.
     const saved = findSaved(item.url)
     if (
@@ -189,7 +284,8 @@ export function wechatService(fetchPage, findSaved = () => null) {
     ) {
       return { ...item, body: saved.body, layout: saved.layout, partial: false }
     }
-    if (Date.now() < verifyUntil && !cache.has(item.openUrl)) return item
+    if (!item.openUrl || !allowFetch || (Date.now() < verifyUntil && !cache.has(item.openUrl)))
+      return item
     const full = await cached(item.openUrl, 600000, async () => {
       if (Date.now() < verifyUntil) return null
       const page = await fetchPage(item.openUrl)
@@ -217,13 +313,16 @@ export function wechatService(fetchPage, findSaved = () => null) {
     if (!account || account.mode === 'name') return
     return (await feed(account)).find((a) => a.url === article.url)
   }
-  async function search(task) {
+  async function search(task, history) {
     checkSearch(task)
     const terms = task.query.toLowerCase().split(/\s+/).filter(Boolean)
     const matched = new Map(),
       warnings = []
-    const limited = []
+    const limited = [],
+      coverage = [],
+      headlines = []
     const review = new Set()
+    const checked = []
     let unavailable = 0
     const matches = (item) => {
       const text = (item.title + ' ' + item.body).toLowerCase()
@@ -232,28 +331,38 @@ export function wechatService(fetchPage, findSaved = () => null) {
     for (const account of task.accounts) {
       try {
         const byName = account.mode === 'name'
-        const list = byName ? await cards(account) : await feed(account)
+        const list = byName
+          ? await discover(account, warnings, review, coverage, history)
+          : await feed(account)
         if (byName && !list.length) {
           review.add(account.name)
           warnings.push(account.name + ' · 未找到署名匹配的公开文章，请核对公众号全名或稍后重试')
           continue
         }
+        if (history && byName && list[0]?.published) {
+          const day = new Date(list[0].published + 28800000).toISOString().slice(0, 10)
+          checked.push(account.name + ' 候选最新日期 ' + day)
+        }
         let hits = 0,
           skipped = 0,
           rejected = false
-        for (const candidate of byName ? list.slice(0, 10) : list) {
-          const item = byName ? await complete(candidate) : candidate
+        let attempts = 0
+        for (const candidate of list) {
+          if (history?.skip(candidate)) continue
+          const item = byName ? await complete(candidate, attempts++ < 10) : candidate
           if (!item) {
             rejected = true
             continue
           }
+          if (item.url !== candidate.url && history?.skip(item)) continue
           if (item.partial) skipped++
+          if (!item.body && matches(item) && headlines.length < 10) headlines.push(item)
           if (!item.body || !matches(item) || matched.has(item.url)) continue
           if (byName) rememberLink(item)
           matched.set(item.url, item)
           if (byName && ++hits >= task.limit) break
         }
-        if (rejected || skipped) review.add(account.name)
+        if (rejected || skipped || (byName && !hits && history)) review.add(account.name)
         if (rejected) warnings.push(account.name + ' · 已跳过微信原文署名不一致的文章')
         if (skipped) limited.push({ account, skipped, hits, verification: Date.now() < verifyUntil })
       } catch (e) {
@@ -266,7 +375,7 @@ export function wechatService(fetchPage, findSaved = () => null) {
     const items = [...matched.values()].sort((a, b) => b.published - a.published).slice(0, task.limit)
     for (const { account, skipped, hits, verification } of limited) {
       const kept = items.filter((item) => accountKey(item.account) === accountKey(account.name)).length
-      const reason = verification ? '微信要求验证，' : '原文暂不可读，'
+      const reason = verification ? '微信要求验证，' : '部分候选未取到全文，'
       const result =
         hits > kept
           ? '匹配 ' + hits + ' 篇，' + (hits - kept) + ' 篇未进入最新 ' + task.limit + ' 篇'
@@ -277,18 +386,20 @@ export function wechatService(fetchPage, findSaved = () => null) {
           : '未找到可读内容'
       warnings.push(account.name + ' · ' + reason + skipped + ' 篇仅检索了标题和摘录。' + result)
     }
-    return { items, warnings, review: [...review] }
+    return { items, warnings, review: [...review], coverage, headlines, checked }
   }
-  async function run(task) {
-    const { items, warnings, review } = await search(task)
-    const batch = items.map(({ openUrl, ...a }) => ({
+  async function run(task, history) {
+    const { items, warnings, review, checked } = await search(task, history)
+    const recovered = items.filter((i) => i.fromCache && i.partial).length
+    if (recovered) warnings.push('从本机搜索缓存补回 ' + recovered + ' 篇摘录')
+    const batch = items.map(({ openUrl, fromCache, ...a }) => ({
       ...a,
       id: randomUUID(),
       taskId: task.id,
       task: task.name,
       topic: task.topic,
     }))
-    return { batch, warning: warnings.join('；'), review }
+    return { batch, warning: warnings.join('；'), review, checked }
   }
   return {
     search,

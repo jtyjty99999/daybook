@@ -269,3 +269,132 @@ test('separates selected full articles from a limited source; isolated review an
   assert.equal(fresh.db.tasks.find((t) => t.id === id).limit, 1)
   assert.equal(fresh.db.digests[0].articles[0].account, rss.name)
 })
+
+test('public supplements expand discovery before local filtering and never mix publishers', async () => {
+  const calls = []
+  const svc = wechatService(async (url) => {
+    calls.push(url)
+    if (url === account.url) return { url, html: card() }
+    if (url === wechatByName(name + ' 进展').url)
+      return {
+        url,
+        html:
+          card() +
+          card(direct, name, '2026-08-21', '进展 New') +
+          card(direct + '2', '其他账号', '2026-08-22', '进展 New'),
+      }
+    if (url === wechatByName(name + ' 缺失').url) return { url, html: '请输入验证码' }
+    if (url.startsWith('https://mp.weixin.qq.com/'))
+      return { url: 'https://mp.weixin.qq.com/mp/verify', html: '' }
+    throw Error('unexpected')
+  })
+  const row = { ...task, accounts: [{ ...account, supplement: '进展\n进展\n缺失\n停止' }], query: 'New' }
+  const result = await svc.search(row)
+  assert.deepEqual(
+    result.items.map((i) => i.title),
+    ['进展 New']
+  )
+  assert.deepEqual(result.coverage, [{ account: name, count: 2, missing: ['缺失', '停止'] }])
+  assert.match(result.warnings.join(''), /手动验证/)
+  assert.equal(calls.length, 4)
+  assert(
+    !calls.some(
+      (url) => decodeURIComponent(url).includes('New') || url.includes(encodeURIComponent('停止'))
+    )
+  )
+  assert.equal((await svc.run(row)).batch[0].url, direct)
+  assert.throws(
+    () => checkSearch({ ...task, accounts: [{ ...account, supplement: 'a\nb\nc\nd\ne\nf' }] }),
+    /最多/
+  )
+})
+
+test('matches later titles, excerpts and archives without requesting over ten full pages', async () => {
+  let reads = 0
+  const svc = wechatService(
+    async (url) => {
+      if (url === account.url)
+        return {
+          url,
+          html: Array.from({ length: 13 }, (_, i) =>
+            card(direct + i, name, '2026-08-04', i === 11 ? '深度阅读' : '文章' + i)
+          ).join(''),
+        }
+      reads++
+      throw Error('unavailable')
+    },
+    (url) => (url === direct + '12' ? { account: name, body: '存档深度阅读' } : null)
+  )
+  const { items } = await svc.search({ ...task, query: '深度阅读' })
+  assert.equal(reads, 10)
+  assert.deepEqual(
+    items.map((i) => i.partial),
+    [true, false]
+  )
+})
+
+const localFeed = 'http://127.0.0.1:8080/feeds/42.xml'
+const localXML = (publisher = name) => `<rss><channel><title>${publisher}</title>
+<item><title>新文章</title><link>${direct}?key=remove</link><pubDate>Tue, 04 Aug 2026 10:00:00 +0800</pubDate><description>公开摘录</description></item>
+<item><title>只知道标题</title><link>${direct}2</link></item>
+<item><title>非微信文章</title><link>https://example.com</link></item></channel></rss>`
+
+test('WechRss checks channel on save, merges permalinks, excludes bare titles from digests and survives restore', async () => {
+  const row = { ...task, accounts: [{ ...account, localFeed }] }
+  const path = dir()
+  const services = {
+    readWechatFeed: async (url) => localXML(url === localFeed ? name : '其他人'),
+    download: async (url) =>
+      url === account.url
+        ? { url, html: card() }
+        : { url: 'https://mp.weixin.qq.com/mp/verify', html: '' },
+  }
+  const w = workspace(path, services)
+  const id = await w.action({ op: 'edit', table: 'tasks', row: { ...row } })
+  await assert.rejects(
+    w.action({
+      op: 'edit',
+      table: 'tasks',
+      row: { ...row, id, accounts: [{ ...account, localFeed: localFeed.replace('42', '43') }] },
+    }),
+    /名称不符/
+  )
+  const restored = workspace(path, services)
+  const result = await restored.action({
+    op: 'wechat-search',
+    row: restored.db.tasks.find((t) => t.id === id),
+  })
+  assert.equal(result.items.length, 1)
+  assert.equal(result.items[0].url, direct)
+  assert.equal(result.items[0].partial, true)
+  assert.equal(result.headlines[0].title, '只知道标题')
+  assert.equal(result.coverage[0].count, 2)
+  assert.equal(
+    (await wechatService(services.download, undefined, services.readWechatFeed).run(row)).batch.length,
+    1
+  )
+})
+test('local RSS has a narrow allowlist and either discovery source can fail independently', async () => {
+  const row = { ...task, accounts: [{ ...account, localFeed }] }
+  for (const bad of [
+    localFeed + '?token=x',
+    localFeed.replace('8080', '4317'),
+    localFeed.replace('42', '../x'),
+    localFeed.replace('127.0.0.1', 'example.org'),
+  ]) {
+    assert.throws(() => checkSearch({ ...task, accounts: [{ ...account, localFeed: bad }] }), /WechRss/)
+  }
+  const down = async () => {
+    throw Error('offline')
+  }
+  const a = await wechatService(
+    async (url) => (url === account.url ? { url, html: card() } : down()),
+    undefined,
+    down
+  ).search(row)
+  assert.equal(a.items.length, 1)
+  assert.match(a.warnings.join(''), /WechRss/)
+  const b = await wechatService(down, undefined, async () => localXML()).search(row)
+  assert.equal(b.items[0].url, direct)
+  assert.match(b.warnings.join(''), /按名称搜索失败/)
+})

@@ -1,4 +1,5 @@
 import { articleLayout, articleText } from './article.mjs'
+import { pageVersion } from './freshness.mjs'
 import { wechatPage } from './wechat.mjs'
 import * as cheerio from 'cheerio'
 import { Readability } from '@mozilla/readability'
@@ -149,6 +150,7 @@ export function parseFeed({ html, url }, limit) {
         ...(layout?.length ? { layout } : {}),
         title: clean(el.find('title').text()),
         url: href,
+        published: Date.parse(el.find('pubDate,published,updated').first().text()) || 0,
         excerpt:
           (layout && articleText(layout)) ||
           plain(el.find('content\\:encoded,content,description,summary').first().text()),
@@ -183,7 +185,7 @@ export async function discover(task, page) {
   }
   return [extract(page, selector)]
 }
-export async function collect(task, fetchPage = download) {
+export async function collect(task, fetchPage = download, history) {
   let url = task.url
   if (task.kind === 'twitter' && /(^|\.)(twitter|x)\.com$/.test(new URL(url).hostname)) {
     const handle = new URL(url).pathname.split('/')[1]
@@ -191,18 +193,22 @@ export async function collect(task, fetchPage = download) {
     url = (process.env.RSSHUB_URL || 'https://rsshub.app').replace(/\/$/, '') + '/twitter/user/' + handle
   }
   const page = await fetchPage(url)
-  const items = await discover(task, page)
+  const items = await discover(history ? { ...task, limit: 50 } : task, page)
+  let attempts = 0
   const results = [],
     seen = new Set(),
     errors = []
   for (const item of items) {
-    if (results.length >= task.limit || seen.size >= task.limit + 2) break
+    if (results.length >= task.limit || attempts >= task.limit + 2) break
     if (!item.url) continue
     try {
       const url = web(item.url, page.url)
       if (seen.has(url) || (task.kind === 'links' && url === page.url)) continue
       seen.add(url)
       let { body, title, excerpt, layout } = item
+      const version = body && url === page.url ? pageVersion(body) : undefined
+      if (history?.skip({ ...item, url, pageVersion: version })) continue
+      attempts++
       if (!body && task.kind !== 'twitter') {
         try {
           const full = extract(await fetchPage(url))
@@ -220,6 +226,8 @@ export async function collect(task, fetchPage = download) {
         title: clean(title || excerpt || url).slice(0, 200),
         body: String(body || excerpt).slice(0, 200000),
         partial: !body,
+        ...(version ? { pageVersion: version } : {}),
+        ...(item.published ? { published: item.published } : {}),
         ...(layout ? { layout } : {}),
         ...(item.account ? { account: item.account } : {}),
         taskId: task.id,
@@ -230,7 +238,8 @@ export async function collect(task, fetchPage = download) {
       errors.push(e.message)
     }
   }
-  if (!results.length) throw Error(errors[0] || '没有发现文章，请检查订阅地址、解析规则或 RSSHub 服务')
+  if (!results.length && (errors.length || !history?.summary()))
+    throw Error(errors[0] || '没有发现文章，请检查订阅地址、解析规则或 RSSHub 服务')
   return results
 }
 

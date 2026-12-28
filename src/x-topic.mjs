@@ -20,7 +20,7 @@ export function saveToken(dir, token) {
   writeFileSync(join(dir, 'x-bearer-token'), token.trim(), { mode: 0o600 })
 }
 
-export async function searchTopic(task, token, request = fetch, now = Date.now()) {
+export async function searchTopic(task, token, request = fetch, now = Date.now(), history) {
   if (!token)
     throw Error(
       '未配置 X 搜索权限。请在「设置」保存 X API Bearer Token，或使用任务卡片中的「在 X 查看」手动阅读。'
@@ -64,26 +64,29 @@ export async function searchTopic(task, token, request = fetch, now = Date.now()
   }
   const json = await response.json()
   const authors = new Map((json.includes?.users || []).map((u) => [u.id, u.username]))
-  const posts = rankPosts(json.data || [], task.limit)
+  const posts = rankPosts(json.data || [], 20)
   if (json.data?.length && !posts.length) throw Error('X 搜索未返回可用的互动指标，无法按热度排序')
   if (!posts.length) throw Error('没有可排序的帖子，请扩大时间范围、调整关键词或核对 X API 权限。')
-  return posts.map((post) => {
-    const handle = authors.get(post.author_id) || post.username
-    const author = /^\w+$/.test(handle || '') ? handle : null
-    const score = popularity(post)
-    const body = (post.note_post?.text || post.note_tweet?.text || post.text).trim()
-    return {
-      id: randomUUID(),
-      url: 'https://x.com/' + (author || 'i') + '/status/' + post.id,
-      title: (author ? '@' + author + ' · ' : '') + body.replace(/\s+/g, ' ').slice(0, 85),
-      task: task.name,
-      taskId: task.id,
-      topic: task.topic,
-      body,
-      postText: body,
-      interactions: score,
-      postedAt: post.created_at,
-      partial: false,
-    }
-  })
+  return posts
+    .filter((post) => !history?.skip({ url: 'https://x.com/i/status/' + post.id }))
+    .slice(0, task.limit)
+    .map((post) => {
+      const handle = authors.get(post.author_id) || post.username
+      const author = /^\w+$/.test(handle || '') ? handle : null
+      const score = popularity(post)
+      const body = (post.note_post?.text || post.note_tweet?.text || post.text).trim()
+      return {
+        id: randomUUID(),
+        url: 'https://x.com/' + (author || 'i') + '/status/' + post.id,
+        title: (author ? '@' + author + ' · ' : '') + body.replace(/\s+/g, ' ').slice(0, 85),
+        task: task.name,
+        taskId: task.id,
+        topic: task.topic,
+        body,
+        postText: body,
+        interactions: score,
+        postedAt: post.created_at,
+        partial: false,
+      }
+    })
 }

@@ -99,7 +99,14 @@ final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWith
                                replyHandler: @escaping (Any?, String?) -> Void) {
         if message.name == "wechat" {
             guard message.frameInfo.isMainFrame, message.webView === appView, capture == nil,
-                  let input = message.body as? [String:Any], let address = input["url"] as? String,
+                  let input = message.body as? [String:Any]
+            else { replyHandler(nil, "请先关闭已有窗口"); return }
+            if input["action"] as? String == "titles", let name = input["account"] as? String,
+               !name.isEmpty, name.count <= 100 {
+                WechatTitles.choose(parent:window, account:name, reply:replyHandler)
+                return
+            }
+            guard let address = input["url"] as? String,
                   let url = URL(string:address), WechatCapture.isArticle(url) || WechatCapture.isSearch(url)
             else { replyHandler(nil, "请检查微信文章链接或关闭已有窗口"); return }
             capture = WechatCapture(parent:window,url:url) { [weak self] value, error in

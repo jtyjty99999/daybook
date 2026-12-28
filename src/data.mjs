@@ -265,3 +265,29 @@ export function wechatSummary(items) {
     '）'
   )
 }
+
+// Optional public searches are separate from the private, local article filter.
+export function extraSearches(account) {
+  return [
+    ...new Set(
+      (account.supplement || '')
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    ),
+  ]
+}
+export function titleKey(value) {
+  return accountKey(value).replace(/[^\p{L}\p{N}]/gu, '')
+}
+export const localWechatFeed = /^http:\/\/127\.0\.0\.1:8080\/feeds\/[1-9]\d{0,17}\.xml$/
+
+// Suggest an editable short phrase, excluding a repeated publisher prefix.
+export function titleFragment(title, name) {
+  const clean = title.replace(/[.…]+$/u, '').trim()
+  const text = clean.toLowerCase().startsWith(name.toLowerCase())
+    ? clean.slice(name.length).trim()
+    : clean
+  const parts = text.split(/[，,。！？!?:：|｜]/u).map((s) => s.trim())
+  return parts.find((s) => titleKey(s).length >= 4) || text || clean
+}
