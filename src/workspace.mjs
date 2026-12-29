@@ -1,3 +1,4 @@
+import { readerLinks } from './reader-links.mjs'
 import { changePersonal, validatePersonal } from './personal.mjs'
 import { articleLayout, articleText, checkLayout } from './article.mjs'
 import { mediaStore } from './media.mjs'
@@ -132,6 +133,7 @@ export function workspace(dir, services = {}) {
   const media = mediaStore(dir, services.downloadImage)
   const agent = services.agent || ask
   const fetchPage = services.download || download
+  const links = readerLinks(fetchPage)
   let db = existsSync(file) ? validate(JSON.parse(readFileSync(file, 'utf8'))) : seed()
   const wechat = wechatService(
     fetchPage,
@@ -376,6 +378,8 @@ export function workspace(dir, services = {}) {
     return db.copies.find((a) => a.id === id) || find('archive', id)
   }
   function article(id) {
+    const link = links.find(id)
+    if (link) return link
     for (const d of db.digests) {
       const a = d.articles.find((a) => a.id === id)
       if (a) return a
@@ -386,6 +390,7 @@ export function workspace(dir, services = {}) {
     if (db.copies.includes(a)) return a.body
     const saved = db.archive.find((b) => b.url === a.url)
     if (saved) return saved.body
+    if (links.find(a.id) === a) return links.content(a)
     if (a.wechatText) return a.wechatText
     if (a.postText) return a.postText
     if (cache.has(a.id) && !a.partial) return cache.get(a.id).body
@@ -446,6 +451,12 @@ export function workspace(dir, services = {}) {
       const { next, folderId } = changePersonal(db, op, id, row)
       save(validate(next))
       return { folderId }
+    }
+    if (op === 'open-link') return links.open(row?.url, db.archive)
+    if (op === 'link-content') {
+      const a = article(id)
+      const body = await content(a)
+      return { body, title: a.title, summary: a.summary, account: a.account, ai: a.ai }
     }
     if (op === 'wechat-directory') return wechat.accounts()
     if (op === 'wechat-search') return wechat.search(row)
@@ -569,6 +580,7 @@ export function workspace(dir, services = {}) {
       copyFileSync(file, file + '.' + Date.now() + '.bak')
       for (const run of backup.runs) if (run.status === 'running') run.status = 'interrupted'
       cache.clear()
+      links.clear()
       save(backup)
       return
     }
@@ -578,6 +590,7 @@ export function workspace(dir, services = {}) {
       )
     const a = article(id)
     if (op === 'read') {
+      if (links.find(id)) return
       a.read = true
       save()
       return
@@ -600,7 +613,7 @@ export function workspace(dir, services = {}) {
         const stored = db.archive.find((b) => b.url === a.url)
         if (stored) stored.ai = answer
       }
-      save()
+      if (!links.find(id) || db.archive.some((b) => b.url === a.url)) save()
       return answer
     }
     if (op === 'archive') {
@@ -615,7 +628,7 @@ export function workspace(dir, services = {}) {
       }
       const layout = source ? await media.localize(source) : undefined
       ensure(
-        db.digests.some((d) => d.articles.includes(a)) || db.archive.includes(a),
+        links.find(id) === a || db.digests.some((d) => d.articles.includes(a)) || db.archive.includes(a),
         '资料已更改，请重新打开'
       )
       if (!db.archive.some((b) => b.url === a.url)) {
@@ -629,6 +642,7 @@ export function workspace(dir, services = {}) {
           partial: body === a.excerpt,
         })
         save()
+        links.close(id)
       }
       return archiveInfo(db.archive.find((b) => b.url === a.url))
     }

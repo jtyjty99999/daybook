@@ -65,6 +65,8 @@ final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWith
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
         let mainMenu = NSMenu()
+        let location = mainMenu.addItem(withTitle: "定位到地址栏", action: #selector(focusAddress), keyEquivalent: "l")
+        location.target = self
         mainMenu.addItem(withTitle: "退出拾页", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = mainMenu
         let edit = NSMenu(title: "编辑")
@@ -91,6 +93,10 @@ final class Daybook: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWith
         NSApp.activate(ignoringOtherApps:true)
         report("启动中")
         startWhenReady()
+    }
+    @objc private func focusAddress() {
+        window.makeFirstResponder(appView)
+        appView.evaluateJavaScript("if (!document.querySelector('[role=dialog]')) document.querySelector('.address input')?.select(); void 0")
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
 

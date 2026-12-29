@@ -37,6 +37,8 @@ import {
   BookmarkCheck,
   ArrowUpRight,
   ArrowLeft,
+  ArrowRight,
+  Globe,
   History,
   X,
   Check,
@@ -1024,9 +1026,78 @@ function Form({ config, ctx }) {
     </Modal>
   )
 }
+function AddressBar({ ctx, value = '' }) {
+  const input = useRef(null)
+  const [text, setText] = useState(value)
+  const [busy, wait] = useState(false)
+  const [error, fail] = useState('')
+  async function submit(e) {
+    e.preventDefault()
+    if (busy || !text.trim()) return
+    fail('')
+    wait(true)
+    try {
+      const { result } = await ctx.act({ op: 'open-link', row: { url: text } })
+      if (input.current) ctx.openLink(result)
+    } catch (e) {
+      fail(e.message)
+    } finally {
+      wait(false)
+    }
+  }
+  return (
+    <form className="address" onSubmit={submit}>
+      <div className={cx('address-field', error && 'invalid')}>
+        <Globe size={16} />
+        <input
+          ref={input}
+          aria-label="网页地址"
+          aria-invalid={!!error}
+          aria-describedby={error ? 'address-error' : undefined}
+          type="text"
+          inputMode="url"
+          enterKeyHint="go"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="输入或粘贴链接，回车阅读"
+          value={text}
+          readOnly={busy}
+          onFocus={(e) => e.target.select()}
+          onChange={(e) => {
+            fail('')
+            setText(e.target.value)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+              e.stopPropagation()
+              setText(value)
+              fail('')
+              input.current.blur()
+            }
+          }}
+        />
+        {text.trim() ? (
+          <button type="submit" title="打开链接" aria-label="打开链接" disabled={busy}>
+            {busy ? <LoaderCircle size={15} /> : <ArrowRight size={16} />}
+          </button>
+        ) : (
+          window.webkit?.messageHandlers?.reader && <kbd>⌘ L</kbd>
+        )}
+      </div>
+      {error && (
+        <span id="address-error" role="alert">
+          {error}
+        </span>
+      )}
+    </form>
+  )
+}
+
 function Reader({ ctx, entry, back }) {
   const { db, act, archive, working, write } = ctx
-  const { a, offline, openUrl = a.url } = entry
+  const [a, setArticle] = useState(() => (entry.direct ? saved(db, entry.a) || entry.a : entry.a))
+  const { offline, openUrl = a.url } = entry
+  const loading = useRef(null)
   const stored = saved(db, a),
     native = window.webkit?.messageHandlers?.reader
   const [mode, change] = useState(offline ? 'text' : 'web'),
@@ -1034,7 +1105,8 @@ function Reader({ ctx, entry, back }) {
     [error, fail] = useState(''),
     [panel, show] = useState(false),
     [summary, setSummary] = useState(a.ai || stored?.ai),
-    [waiting, wait] = useState(false)
+    [waiting, wait] = useState(false),
+    [writing, prepareNote] = useState(false)
   const translation = useReaderTranslation({
     mode,
     article: a,
@@ -1067,14 +1139,44 @@ function Reader({ ctx, entry, back }) {
       native.postMessage({})
     }
   }, [mode, openUrl])
+  function loadLink() {
+    if (!loading.current) {
+      loading.current = act({ op: 'link-content', id: a.id })
+        .then(({ result }) => {
+          const { body, ...meta } = result
+          bodySet(body)
+          if (meta.ai) setSummary(meta.ai)
+          setArticle((prev) => ({ ...prev, ...meta }))
+          return { ...a, ...meta }
+        })
+        .catch((e) => {
+          fail(e.message || '未能提取正文，可以切回原网页。')
+          return a
+        })
+        .finally(() => {
+          loading.current = null
+        })
+    }
+    return loading.current
+  }
+  useEffect(() => {
+    if (entry.temporary && !stored) loadLink()
+  }, [])
   async function read() {
     switchMode('text')
     fail('')
+    if (entry.temporary && !body && !stored) return loadLink()
     if (!body) {
       const res = await act({ op: 'content', id: a.id })
       if (res) bodySet(res.result)
       else fail('未能提取正文，可以切回原网页或在浏览器打开。')
     }
+  }
+  async function note(e) {
+    const button = e.currentTarget
+    prepareNote(true)
+    const article = loading.current ? await loading.current : a
+    if (button.isConnected) write({ ...article, summary: summary || article.ai || article.summary })
   }
   async function ai(force) {
     if (panel && !force) {
@@ -1090,7 +1192,7 @@ function Reader({ ctx, entry, back }) {
   }
   return (
     <div className="reader">
-      <div className="row readerBar">
+      <div className={cx('row readerBar', entry.direct && 'direct')}>
         <div className="line">
           <Btn i={ArrowLeft} title="返回" onClick={back} />
           <div className="seg">
@@ -1101,9 +1203,18 @@ function Reader({ ctx, entry, back }) {
               {stored ? '本地存档' : '纯净阅读'}
             </Btn>
           </div>
+          {entry.direct && <AddressBar ctx={ctx} value={openUrl} />}
           {openUrl && (
-            <a className="line muted" href={openUrl} target="_blank" rel="noreferrer">
-              {a.account && new URL(openUrl).hostname === 'www.sogou.com'
+            <a
+              className="line muted"
+              title="在浏览器打开原文"
+              href={openUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {entry.direct
+                ? null
+                : a.account && new URL(openUrl).hostname === 'www.sogou.com'
                 ? '按标题查找原文'
                 : source({ url: openUrl })}
               <ExternalLink size={14} />
@@ -1112,7 +1223,7 @@ function Reader({ ctx, entry, back }) {
         </div>
         <div className="line">
           {translation.controls}
-          <Btn i={SquarePen} onClick={() => write(a)}>
+          <Btn i={writing ? LoaderCircle : SquarePen} disabled={writing} onClick={note}>
             写笔记
           </Btn>
           <Btn i={Sparkles} kind={panel ? 'selected' : ''} onClick={() => ai(false)}>
@@ -1826,6 +1937,7 @@ function App() {
   const timer = useRef(),
     scroll = useRef(),
     prior = useRef(),
+    previousLinks = useRef([]),
     today = useRef(dayKey())
   useEffect(() => {
     const t = setInterval(() => {
@@ -1866,6 +1978,16 @@ function App() {
   }, [db?.runs.some((r) => r.status === 'running')])
   useEffect(() => {
     const handler = (e) => {
+      if (
+        !popup &&
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === 'l' &&
+        document.querySelector('.address input')
+      ) {
+        e.preventDefault()
+        document.querySelector('.address input').select()
+        return
+      }
       if (!popup && !entry && (e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
         modal('search')
@@ -1893,6 +2015,8 @@ function App() {
       if (
         ![
           'content',
+          'open-link',
+          'link-content',
           'write',
           'markdown',
           'translate',
@@ -1909,6 +2033,8 @@ function App() {
     } catch (e) {
       if (
         Object.hasOwn(spaceTitles, data.op) ||
+        data.op === 'open-link' ||
+        data.op === 'link-content' ||
         data.op === 'translate' ||
         data.op.startsWith('wechat-')
       )
@@ -1917,6 +2043,7 @@ function App() {
     }
   }
   function go(p, t) {
+    previousLinks.current = []
     close()
     read(null)
     setTopic(t)
@@ -1925,7 +2052,15 @@ function App() {
     if (window.innerWidth <= 800) collapse(true)
     if (scroll.current) scroll.current.scrollTop = 0
   }
+  function openLink(result) {
+    if (entry) {
+      previousLinks.current.push(entry)
+      if (previousLinks.current.length > 15) previousLinks.current.shift()
+    } else prior.current = scroll.current?.scrollTop
+    read({ ...result, direct: true, key: crypto.randomUUID() })
+  }
   function back() {
+    if (previousLinks.current.length) return read(previousLinks.current.pop())
     read(null)
     if (space?.sourceId) return
     requestAnimationFrame(() => {
@@ -1950,7 +2085,14 @@ function App() {
     setDraft(
       d || {
         name: a ? a.title : '',
-        body: a ? '> ' + a.summary + '\n\n[' + a.task + '](' + a.url + ')\n\n' : '',
+        body: a
+          ? (a.summary ? '> ' + a.summary.replaceAll('\n', '\n> ') + '\n\n' : '') +
+            '[' +
+            a.task +
+            '](' +
+            a.url +
+            ')\n\n'
+          : '',
       }
     )
   }
@@ -1986,6 +2128,7 @@ function App() {
     working,
     write,
     open,
+    openLink,
     showDigest,
     selection,
     setSelection,
@@ -2059,6 +2202,7 @@ function App() {
               <em />
               {topicNow?.name || nav[key][1]}
             </div>
+            <AddressBar ctx={ctx} />
             <div className="line">
               <button className="line search" onClick={() => modal('search')}>
                 <Search size={16} />
@@ -2070,7 +2214,7 @@ function App() {
           </header>
         )}
         {entry ? (
-          <Reader key={entry.a.id} ctx={ctx} entry={entry} back={back} />
+          <Reader key={entry.key || entry.a.id} ctx={ctx} entry={entry} back={back} />
         ) : (
           <div className="scroll mainScroll" ref={scroll}>
             <div className="content">

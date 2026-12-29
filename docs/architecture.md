@@ -186,6 +186,12 @@ Mac 版经 [WechatCapture.swift](../WechatCapture.swift) 打开临时 WebKit 窗
 
 JSON 备份按引用收集图片并以 Base64 存入 `media` 字段。导入时检查结构、图片摘要及格式，再恢复文件和工作区。手动迁移须携带 `daybook.json` 和 `media/`。仍支持没有版式字段的旧备份。
 
+### 地址栏和临时阅读
+
+[链接阅读模块](../src/reader-links.mjs)校验 HTTP(S) 网址，补全省略的协议并拒绝带凭据、回环地址和私有 IP 的输入。原网页保留锚点，服务端提取复用公开网页下载器，解析地址和每次重定向时检查 IP。按文章标识命中资料库时复用存档，其他链接仅分配临时 ID。进程内最多保留 32 个临时会话，恢复备份时清空。
+
+阅读器先展示原网页，再异步请求标题、正文和摘录。纯净阅读、总结及存档共享提取请求，失败后可重试。侧栏总结保存在当前临时会话内。存档时沿用原 ID 和图文处理流程，成功后释放对应会话。直接阅读不会增加任务、运行记录或简报。
+
 ### 翻译和原文恢复
 
 [阅读翻译控制器](../src/reader-translation.jsx) 负责目标语言、批次进度、视图切换和会话缓存。不同视图共用 [分批与校验逻辑](../src/translation.mjs)。每批最多 42 个文本片段、4,200 个 UTF-16 单元。服务检查语言白名单和返回数组的长度、元素类型，避免错行覆盖。已完成的批次按语言及原文复用，译文不写入工作区 JSON。
@@ -259,6 +265,7 @@ JSON 备份按引用收集图片并以 Base64 存入 `media` 字段。导入时�
 | `folder-create` / `folder-rename` / `folder-delete` | 名称、上级 ID，或目标 ID 与确认数量 | 在个人空间新增、重命名或删除目录树。 |
 | `article-copy` / `copy-move` / `copy-remove` | 文章来源或副本 ID，目标 `row.folderId`，可选 `row.newName` | 从系统空间复制、移动或删除个人副本。可同时新建目标目录。 |
 | `run` | `table, id` | 异步启动目标。 |
+| `open-link` / `link-content` | `row.url` 或文章 `id` | 打开链接并返回阅读器条目，或取得标题、正文、摘录和已有总结。 |
 | `read` / `content` / `summary` / `archive` | 文章 `id` | 标为已读、取正文、生成侧栏总结、保存快照。 |
 | `repair` / `markdown` | 存档 `id` | 补全旧版图文或重试图片，导出含内嵌图片的 Markdown 正文。 |
 | `translate` | `texts, language` | 返回同序译文数组，不改变文章。 |
@@ -274,7 +281,7 @@ JSON 备份按引用收集图片并以 Base64 存入 `media` 字段。导入时�
 
 ## 7. 验证和运维
 
-- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[增量抓取测试](../test/freshness.test.mjs)、[个人空间测试](../test/personal.test.mjs)、[图文存档测试](../test/archive.test.mjs)、[公众号测试](../test/wechat.test.mjs)、[按名称搜索测试](../test/wechat-name.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
+- `npm test` 运行[工作区测试](../test/daybook.test.mjs)、[链接阅读测试](../test/reader-links.test.mjs)、[增量抓取测试](../test/freshness.test.mjs)、[个人空间测试](../test/personal.test.mjs)、[图文存档测试](../test/archive.test.mjs)、[公众号测试](../test/wechat.test.mjs)、[按名称搜索测试](../test/wechat-name.test.mjs)、[翻译测试](../test/translation.test.mjs)和 [X 话题测试](../test/x-topic.test.mjs)。用临时数据目录、模拟来源及模型响应验证调度、去重、失败处理、存档、迁移、互动排序与凭据隔离。测试不会证明线上账号有接口权限。
 - `npm run doctor` 检查本机构建、缓存、存储、脚本、签名和 Git 隔离。运行服务后执行 `npm run doctor -- --live` 追加网络和远端只读检查。实现见 [scripts/doctor.mjs](../scripts/doctor.mjs)。
 - `npm run mac` 重新生成桌面应用。本地启动日志在 `bin/startup.log`，最近一次宿主状态在 `bin/desktop-status.json`。这两个文件不进入版本库。
 - `DAYBOOK_DATA` 控制数据目录，`CLAUDE_BIN` 指定 CLI，`RSSHUB_URL` 配置作者订阅实例。桌面版固定使用 4317 端口。自定义服务环境时可先在终端启动服务，再打开桌面版复用。
